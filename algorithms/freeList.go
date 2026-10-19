@@ -1,5 +1,7 @@
 package algorithms
 
+// A free list tracks which nodes have been freed up and can be replaced on write
+
 type freeList []offset
 
 func (f *freeList) push(off offset) {
