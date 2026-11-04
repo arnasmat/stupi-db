@@ -23,7 +23,7 @@ type bootHeader struct {
 }
 
 func (t *BpTree) writeBoot() error {
-	bootFile := t.filename + bootFileSuffix
+	bootFile := t.file.Name() + bootFileSuffix
 	tmpFile := bootFile + ".tmp"
 
 	var sb strings.Builder
@@ -51,8 +51,8 @@ var ErrInvalidVersion = errors.New("boot file format version doesn't match")
 var ErrInvalidBlockSize = errors.New("block size is invalid")
 var ErrInvalidFreeCount = errors.New("free count is invalid")
 
-func readBoot(path string) (bootHeader, freeList, error) {
-	file, err := os.Open(path)
+func readBoot(treeFilePath string) (bootHeader, freeList, error) {
+	file, err := os.Open(treeFilePath + bootFileSuffix)
 	if err != nil {
 		return bootHeader{}, nil, err
 	}

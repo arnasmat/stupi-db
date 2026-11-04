@@ -21,6 +21,18 @@ type pager struct {
 	blocks    map[offset]cachedBlock
 }
 
+func newPager(file *os.File, blockSize int) *pager {
+	p := &pager{
+		file:      file,
+		blockSize: blockSize,
+		blocks:    nil,
+	}
+
+	return p
+}
+
+// todo: maybe it's worth to change from offset to pageIds (offset = pageId * blocksize), seems to be a common way of approaching this
+
 func (p *pager) readBlock(off offset) ([]byte, error) {
 	if off == invalidOffset {
 		return nil, ErrInvalidOffset
@@ -57,6 +69,7 @@ func (p *pager) storeBlock(off offset, data []byte) error {
 	return nil
 }
 
+// flush() but with clearer naming ig
 func (p *pager) writeModifiedBlocks() error {
 	for off, cachedBlock := range p.blocks {
 		if !cachedBlock.modified {
