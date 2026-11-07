@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -10,6 +11,7 @@ const (
 	MaxKeySize   = 1024
 	MaxValueSize = 1 << 20
 	headerSize   = 8
+	minBodySize  = 25
 )
 
 var (
@@ -74,6 +76,47 @@ func appendEntry(dst []byte, e Entry) ([]byte, error) {
 	return dst, nil
 }
 
-func decodeEntry(buf []byte) (Entry, error) {
-	return Entry{}, errors.New("not implemented")
+func decodeEntry(body []byte, wantCRC uint32) (Entry, error) {
+	if crc32.Checksum(body, castagnoli) != wantCRC {
+		return Entry{}, ErrChecksum
+	}
+	if len(body) < minBodySize {
+		return Entry{}, ErrCorrupt
+	}
+
+	var e Entry
+	off := 0
+	e.Index = binary.LittleEndian.Uint64(body[off:])
+	off += 8
+	e.Term = binary.LittleEndian.Uint64(body[off:])
+	off += 8
+	e.Type = EntryType(body[off])
+	if !e.Type.valid() {
+		return Entry{}, ErrInvalidType
+	}
+	off++
+	keyLen := binary.LittleEndian.Uint32(body[off:])
+	off += 4
+	if keyLen > MaxKeySize {
+		return Entry{}, ErrCorrupt
+	}
+	if off+int(keyLen)+4 > len(body) {
+		return Entry{}, ErrCorrupt
+	}
+	e.Key = bytes.Clone(body[off : off+int(keyLen)])
+	off += int(keyLen)
+	valLen := binary.LittleEndian.Uint32(body[off:])
+	off += 4
+	if valLen > MaxValueSize {
+		return Entry{}, ErrCorrupt
+	}
+	if off+int(valLen) > len(body) {
+		return Entry{}, ErrCorrupt
+	}
+	e.Value = bytes.Clone(body[off : off+int(valLen)])
+	off += int(valLen)
+	if off != len(body) {
+		return Entry{}, ErrCorrupt
+	}
+	return e, nil
 }
