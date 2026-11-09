@@ -27,8 +27,18 @@ var ErrFileExists = errors.New("tree file already exists, use open instead")
 const nodeHeaderSize = 40
 
 func Create(path string, blockSize int) (*BpTree, error) {
-	if blockSize < internalNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
+	if blockSize < leafNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
 		return nil, ErrInvalidBlockSize
+	}
+
+	emptyRoot := &leafNode{
+		parent: invalidPageId,
+		prev:   invalidPageId,
+		next:   invalidPageId,
+	}
+	rootPage, err := emptyRoot.encode(blockSize)
+	if err != nil {
+		return nil, err
 	}
 
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
@@ -37,20 +47,14 @@ func Create(path string, blockSize int) (*BpTree, error) {
 	}
 	pager := newPager(f, blockSize)
 
-	// emptyRootBlock := &BpNode{
-	// 	isLeaf:   true,
-	// 	children: 0,
-	// 	parent:   invalidPageId,
-	// 	prev:     invalidPageId,
-	// 	next:     invalidPageId,
-	// }
-
-	// todo: serialization. for now just write whatever.
-	if err := pager.storeBlock(0); err != nil {
+	if err := pager.storeBlock(0, rootPage); err != nil {
 		f.Close()
 		return nil, err
 	}
-	pager.writeModifiedBlocks()
+	if err := pager.writeModifiedBlocks(); err != nil {
+		f.Close()
+		return nil, err
+	}
 
 	t := &BpTree{
 		file:       f,

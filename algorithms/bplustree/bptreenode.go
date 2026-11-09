@@ -7,12 +7,20 @@ import (
 )
 
 var (
-	ErrNodeTooLarge      = errors.New("node exceeds page capacity")
-	ErrPageEmpty         = errors.New("page empty/no kind detected")
-	ErrInvalidNodeKind   = errors.New("invalid node kind")
-	ErrInvalidCellCount  = errors.New("invalid cell count")
-	ErrInvalidCellOffset = errors.New("invalid cell offset")
-	ErrInvalidKeyLength  = errors.New("invalid key length")
+	ErrNodeTooLarge       = errors.New("node exceeds page capacity")
+	ErrPageEmpty          = errors.New("page empty/no kind detected")
+	ErrInvalidNodeKind    = errors.New("invalid node kind")
+	ErrInvalidCellCount   = errors.New("invalid cell count")
+	ErrInvalidCellOffset  = errors.New("invalid cell offset")
+	ErrInvalidKeyLength   = errors.New("invalid key length")
+	ErrInvalidValueLength = errors.New("invalid value length")
+)
+
+const (
+	slotSize        = 4
+	keyLengthSize   = 4
+	valueLengthSize = 4
+	pageIdSize      = 8
 )
 
 // pretty much making inheritance and polymorphism here, but cant say I'm the biggest fan of this :D
@@ -49,14 +57,175 @@ type leafCell struct {
 }
 
 const (
-	leafNodeKind byte = 1
+	leafNodeKind         byte = 1
+	leafNodeHeaderSize        = 1 + 4 + 8 + 8 + 8
+	leafCellMetadataSize      = keyLengthSize + valueLengthSize
 )
 
-func decodeLeafNode(node []byte) (*leafNode, error) {
-
+type leafPageHeader struct {
+	Kind         byte
+	CellCount    uint32
+	ParentPageId pageId
+	PrevPageId   pageId
+	NextPageId   pageId
 }
 
-func (n *leafNode) encode(blockSize int) (page []byte, err error) {
+func decodeLeafNode(page []byte) (*leafNode, error) {
+	header, err := decodeLeafHeader(page)
+	if err != nil {
+		return nil, err
+	}
+
+	cells, err := decodeLeafCells(page, header.CellCount)
+	if err != nil {
+		return nil, err
+	}
+
+	return &leafNode{
+		parent: header.ParentPageId,
+		prev:   header.PrevPageId,
+		next:   header.NextPageId,
+		cells:  cells,
+	}, nil
+}
+
+func decodeLeafHeader(page []byte) (leafPageHeader, error) {
+	var header leafPageHeader
+	if _, err := binary.Decode(page, binary.LittleEndian, &header); err != nil {
+		return header, ErrPageEmpty
+	}
+	if header.Kind != leafNodeKind {
+		return header, ErrInvalidNodeKind
+	}
+	return header, nil
+}
+
+func decodeLeafCells(page []byte, cellCount uint32) ([]leafCell, error) {
+	maxCellCount := (len(page) - leafNodeHeaderSize) / (slotSize + leafCellMetadataSize)
+	if uint64(cellCount) > uint64(maxCellCount) {
+		return nil, ErrInvalidCellCount
+	}
+
+	slotsEnd := leafNodeHeaderSize + int(cellCount)*slotSize
+	slotBytes := page[leafNodeHeaderSize:slotsEnd]
+	cells := make([]leafCell, 0, int(cellCount))
+
+	for i := 0; i < int(cellCount); i++ {
+		slotStart := i * slotSize
+		cellOffset := binary.LittleEndian.Uint32(slotBytes[slotStart : slotStart+slotSize])
+		pointsIntoHeaderOrSlots := uint64(cellOffset) < uint64(slotsEnd)
+		pointsOutsidePage := uint64(cellOffset) >= uint64(len(page))
+		if pointsIntoHeaderOrSlots || pointsOutsidePage {
+			return nil, ErrInvalidCellOffset
+		}
+
+		cell, err := decodeLeafCell(page[int(cellOffset):])
+		if err != nil {
+			return nil, err
+		}
+		cells = append(cells, cell)
+	}
+
+	return cells, nil
+}
+
+func decodeLeafCell(cellBytes []byte) (leafCell, error) {
+	if len(cellBytes) < leafCellMetadataSize {
+		return leafCell{}, ErrPageEmpty
+	}
+
+	keyLength := binary.LittleEndian.Uint32(cellBytes[:keyLengthSize])
+	valueLength := binary.LittleEndian.Uint32(cellBytes[keyLengthSize:leafCellMetadataSize])
+	availablePayloadBytes := len(cellBytes) - leafCellMetadataSize
+	if uint64(keyLength) > uint64(availablePayloadBytes) {
+		return leafCell{}, ErrInvalidKeyLength
+	}
+
+	availableValueBytes := availablePayloadBytes - int(keyLength)
+	if uint64(valueLength) > uint64(availableValueBytes) {
+		return leafCell{}, ErrInvalidValueLength
+	}
+
+	keyStart := leafCellMetadataSize
+	keyEnd := keyStart + int(keyLength)
+	valueEnd := keyEnd + int(valueLength)
+	keyCopy := bytes.Clone(cellBytes[keyStart:keyEnd])
+	valueCopy := bytes.Clone(cellBytes[keyEnd:valueEnd])
+	return leafCell{key: keyCopy, value: valueCopy}, nil
+}
+
+func (n *leafNode) encode(blockSize int) ([]byte, error) {
+	if err := n.checkPageCapacity(blockSize); err != nil {
+		return nil, err
+	}
+
+	page := make([]byte, blockSize)
+	if err := n.encodeHeader(page); err != nil {
+		return nil, err
+	}
+	n.encodeCells(page)
+
+	return page, nil
+}
+
+func (n *leafNode) checkPageCapacity(blockSize int) error {
+	if blockSize < leafNodeHeaderSize {
+		return ErrInvalidBlockSize
+	}
+
+	remainingPageBytes := blockSize - leafNodeHeaderSize
+	for _, cell := range n.cells {
+		availablePayloadBytes := remainingPageBytes - leafCellMetadataSize - slotSize
+		if len(cell.key) > availablePayloadBytes {
+			return ErrNodeTooLarge
+		}
+		if len(cell.value) > availablePayloadBytes-len(cell.key) {
+			return ErrNodeTooLarge
+		}
+		remainingPageBytes -= leafCellMetadataSize + slotSize + len(cell.key) + len(cell.value)
+	}
+
+	return nil
+}
+
+func (n *leafNode) encodeHeader(page []byte) error {
+	header := leafPageHeader{
+		Kind:         leafNodeKind,
+		CellCount:    uint32(len(n.cells)),
+		ParentPageId: n.parent,
+		PrevPageId:   n.prev,
+		NextPageId:   n.next,
+	}
+	_, err := binary.Encode(page, binary.LittleEndian, header)
+	return err
+}
+
+func (n *leafNode) encodeCells(page []byte) {
+	cellStart := len(page)
+	for i, cell := range n.cells {
+		cellByteCount := leafCellMetadataSize + len(cell.key) + len(cell.value)
+		cellStart -= cellByteCount
+		cell.encodeTo(page[cellStart : cellStart+cellByteCount])
+
+		slotStart := leafNodeHeaderSize + i*slotSize
+		binary.LittleEndian.PutUint32(page[slotStart:slotStart+slotSize], uint32(cellStart))
+	}
+}
+
+func (c leafCell) encodeTo(cellBytes []byte) {
+	keyStart := leafCellMetadataSize
+	keyEnd := keyStart + len(c.key)
+	valueEnd := keyEnd + len(c.value)
+
+	keyLengthField := cellBytes[:keyLengthSize]
+	valueLengthField := cellBytes[keyLengthSize:leafCellMetadataSize]
+	keyBytes := cellBytes[keyStart:keyEnd]
+	valueBytes := cellBytes[keyEnd:valueEnd]
+
+	binary.LittleEndian.PutUint32(keyLengthField, uint32(len(c.key)))
+	binary.LittleEndian.PutUint32(valueLengthField, uint32(len(c.value)))
+	copy(keyBytes, c.key)
+	copy(valueBytes, c.value)
 }
 
 type internalNode struct {
@@ -73,9 +242,6 @@ type internalCell struct {
 const (
 	internalNodeKind         byte = 2
 	internalNodeHeaderSize        = 1 + 4 + 8 + 8
-	slotSize                      = 4
-	keyLengthSize                 = 4
-	pageIdSize                    = 8
 	internalCellMetadataSize      = keyLengthSize + pageIdSize
 )
 
@@ -125,12 +291,12 @@ func decodeInternalCells(page []byte, cellCount uint32) ([]internalCell, error) 
 	}
 
 	slotsEnd := internalNodeHeaderSize + int(cellCount)*slotSize
-	slotDirectory := page[internalNodeHeaderSize:slotsEnd]
+	slotBytes := page[internalNodeHeaderSize:slotsEnd]
 	cells := make([]internalCell, 0, int(cellCount))
 
 	for i := 0; i < int(cellCount); i++ {
 		slotStart := i * slotSize
-		cellOffset := binary.LittleEndian.Uint32(slotDirectory[slotStart : slotStart+slotSize])
+		cellOffset := binary.LittleEndian.Uint32(slotBytes[slotStart : slotStart+slotSize])
 		pointsIntoHeaderOrSlots := uint64(cellOffset) < uint64(slotsEnd)
 		pointsOutsidePage := uint64(cellOffset) >= uint64(len(page))
 		if pointsIntoHeaderOrSlots || pointsOutsidePage {
@@ -194,12 +360,11 @@ func (n *internalNode) checkPageCapacity(blockSize int) error {
 	}
 
 	remainingPageBytes := blockSize - internalNodeHeaderSize
-	cellMetadataAndSlotBytes := internalCellMetadataSize + slotSize
 	for _, cell := range n.cells {
-		if len(cell.key) > remainingPageBytes-cellMetadataAndSlotBytes {
+		if len(cell.key) > remainingPageBytes-internalCellMetadataSize-slotSize {
 			return ErrNodeTooLarge
 		}
-		remainingPageBytes -= cellMetadataAndSlotBytes + len(cell.key)
+		remainingPageBytes -= internalCellMetadataSize + slotSize + len(cell.key)
 	}
 
 	return nil
