@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 )
@@ -78,7 +79,7 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	if fileVersion != version {
 		return bootHeader{}, nil, ErrInvalidVersion
 	}
-	if blockSize <= 0 {
+	if blockSize < leafNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
 		return bootHeader{}, nil, ErrInvalidBlockSize
 	}
 
