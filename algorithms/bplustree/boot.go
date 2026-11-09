@@ -1,4 +1,4 @@
-package algorithms
+package bplustree
 
 import (
 	"bufio"
@@ -6,21 +6,22 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/arnasmat/stupi-db/internal"
 )
 
 const bootPrefix = "STUPI"
 const bootFileSuffix = ".stupiboot"
 const version = "1"
 
-const bootFormat = "%s\n%s\n%d\n%d\n%d\n%d\n"
+const bootFormat = "%s\n%s\n%d\n%d\n%d\n%d\n%d\n"
 
 type bootHeader struct {
 	blockSize uint32
-	root      offset
-	fileSize  offset
+	root      pageId
+	pageCount uint64
+	level     int
 }
+
+// todo: bootfile cjr eiks pakeist, nes pakeiciau bp tree formata, kad butu galima arbitrary values laikty
 
 func (t *BpTree) writeBoot() error {
 	bootFile := t.file.Name() + bootFileSuffix
@@ -28,9 +29,9 @@ func (t *BpTree) writeBoot() error {
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, bootFormat,
-		bootPrefix, version, t.blockSize, t.root, t.fileSize, len(t.freeBlocks))
-	for _, off := range t.freeBlocks {
-		fmt.Fprintf(&sb, "%d\n", off)
+		bootPrefix, version, t.blockSize, t.root, t.pageCount, t.level, len(t.freeBlocks))
+	for _, id := range t.freeBlocks {
+		fmt.Fprintf(&sb, "%d\n", id)
 	}
 
 	err := writeContentToTempFile(tmpFile, sb.String())
@@ -46,7 +47,7 @@ func (t *BpTree) writeBoot() error {
 	return nil
 }
 
-var ErrNotStupiFile = errors.New("not a stupi file")
+var ErrNotStupiFile = errors.New("not a stupi boot file")
 var ErrInvalidVersion = errors.New("boot file format version doesn't match")
 var ErrInvalidBlockSize = errors.New("block size is invalid")
 var ErrInvalidFreeCount = errors.New("free count is invalid")
@@ -61,12 +62,13 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 
 	reader := bufio.NewReader(file)
 	var prefix, fileVersion string
-	var blockSize int
-	var root, filesize offset
+	var blockSize, level int
+	var root pageId
+	var pageCount uint64
 	var freeCount int
 
 	_, err = fmt.Fscanf(reader, bootFormat,
-		&prefix, &fileVersion, &blockSize, &root, &filesize, &freeCount)
+		&prefix, &fileVersion, &blockSize, &root, &pageCount, &level, &freeCount)
 	if err != nil {
 		return bootHeader{}, nil, err
 	}
@@ -85,20 +87,21 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	}
 
 	freeList := make(freeList, 0, freeCount)
-	var off offset
+	var id pageId
 
 	for i := 0; i < freeCount; i++ {
-		_, err = fmt.Fscanf(reader, "%d\n", &off)
+		_, err = fmt.Fscanf(reader, "%d\n", &id)
 		if err != nil {
 			return bootHeader{}, nil, err
 		}
-		freeList = append(freeList, off)
+		freeList = append(freeList, id)
 	}
 
 	header := bootHeader{
 		blockSize: uint32(blockSize),
 		root:      root,
-		fileSize:  filesize,
+		pageCount: pageCount,
+		level:     level,
 	}
 	return header, freeList, nil
 }
@@ -112,7 +115,7 @@ func writeContentToTempFile(path string, content string) error {
 
 	defer f.Close()
 
-	n, err := f.WriteString(content)
+	_, err = f.WriteString(content)
 	if err != nil {
 		return err
 	}
@@ -122,6 +125,5 @@ func writeContentToTempFile(path string, content string) error {
 		return err
 	}
 
-	internal.Log(fmt.Sprintf("Wrote %d bytes to %s", n, path))
 	return nil
 }

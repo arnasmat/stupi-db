@@ -1,42 +1,30 @@
-package algorithms
+package bplustree
 
 import (
 	"errors"
+	"math"
 	"os"
 )
 
-// Based on https://github.com/begeekmyfriend/bplustree/blob/disk-io/lib/bplustree.c, but with changes
-
 const minCacheNum = 5
 
-const invalidOffset offset = -1
+const invalidPageId pageId = math.MaxUint64
 
-type offset int64
-
-type BpNode struct {
-	self   offset
-	parent offset
-	next   offset
-	prev   offset
-	isLeaf bool
-	// If leaf -> specifies count of entries
-	// If internal -> specifies count of children (branches)
-	children int
-}
+type pageId uint64
 
 type BpTree struct {
 	file       *os.File
 	level      int
-	root       offset
-	fileSize   offset
+	root       pageId
+	pageCount  uint64
 	pager      *pager
 	freeBlocks freeList
 	blockSize  int
-	maxOrder   int
-	maxEntries int
 }
 
 var ErrFileExists = errors.New("tree file already exists, use open instead")
+
+const nodeHeaderSize = 40
 
 func Create(path string, blockSize int) (*BpTree, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
@@ -48,13 +36,12 @@ func Create(path string, blockSize int) (*BpTree, error) {
 	// emptyRootBlock := &BpNode{
 	// 	isLeaf:   true,
 	// 	children: 0,
-	// 	parent:   -1,
-	// 	prev:     -1,
-	// 	next:     -1,
+	// 	parent:   invalidPageId,
+	// 	prev:     invalidPageId,
+	// 	next:     invalidPageId,
 	// }
 
 	// todo: serialization. for now just write whatever.
-
 	if err := pager.storeBlock(0); err != nil {
 		f.Close()
 		return nil, err
@@ -65,8 +52,9 @@ func Create(path string, blockSize int) (*BpTree, error) {
 		file:       f,
 		pager:      pager,
 		blockSize:  blockSize,
+		level:      1,
 		root:       0,
-		fileSize:   offset(blockSize),
+		pageCount:  1,
 		freeBlocks: freeList{},
 	}
 
@@ -91,25 +79,14 @@ func Open(path string) (*BpTree, error) {
 
 	pager := newPager(file, int(header.blockSize))
 
-	// caches     []byte
-	// used       [minCacheNum]bool
-	// file       *os.File
-	// level      int
-	// root       offset
-	// fileSize   offset
-	// pager      *pager
-	// freeBlocks freeList
-	// blockSize  int
-	// maxOrder   int
-	// maxEntries int
-
 	tree := &BpTree{
 		file:       file,
 		pager:      pager,
-		fileSize:   header.fileSize,
+		pageCount:  header.pageCount,
 		freeBlocks: freeList,
 		root:       header.root,
 		blockSize:  int(header.blockSize),
+		level:      header.level,
 	}
 
 	return tree, nil
