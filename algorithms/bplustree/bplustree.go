@@ -27,6 +27,10 @@ var ErrFileExists = errors.New("tree file already exists, use open instead")
 const nodeHeaderSize = 40
 
 func Create(path string, blockSize int) (*BpTree, error) {
+	if blockSize < internalNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
+		return nil, ErrInvalidBlockSize
+	}
+
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return nil, err
