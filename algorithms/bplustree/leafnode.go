@@ -20,6 +20,11 @@ type leafCell struct {
 	value []byte
 }
 
+type leafSplit struct {
+	separator  []byte
+	rightCells []leafCell
+}
+
 const (
 	leafNodeKind         byte = 1
 	leafNodeHeaderSize        = 1 + 4 + 8 + 8 + 8
@@ -50,15 +55,15 @@ func (n *leafNode) findKey(key []byte) (value []byte, found bool) {
 }
 
 // The caller is responsible for constructing a new right leaf node
-func (n *leafNode) addNewValueOrSplit(key, value []byte, blocksize uint32) (separator []byte, rightCells []leafCell, err error) {
+func (n *leafNode) addNewValueOrSplit(key, value []byte, blocksize uint32) (*leafSplit, error) {
 	n.addNewValue(key, value)
 
-	err = n.checkPageCapacity(blocksize)
+	err := n.checkPageCapacity(blocksize)
 	if err == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if !errors.Is(err, ErrNodeTooLarge) {
-		return nil, nil, err
+		return nil, err
 	}
 
 	return n.split(blocksize)
@@ -83,13 +88,16 @@ func (n *leafNode) addNewValue(key, value []byte) {
 // this splits if exceeds size, so random issues may happen like we have 4 cells: [3 bytes][3 bytes][2000 bytes][2000 bytes]
 // this should probably be split to distribute size evenly or smt, but currentl this would just split it another way
 // todo: investigate if there's a better approach to store things in a bplustree :D
-func (n *leafNode) split(blocksize uint32) (separator []byte, rightCells []leafCell, err error) {
+func (n *leafNode) split(blocksize uint32) (*leafSplit, error) {
 	splitAt := len(n.cells) / 2
 
-	rightCells = slices.Clone(n.cells[splitAt:])
+	rightCells := slices.Clone(n.cells[splitAt:])
 	n.cells = n.cells[:splitAt:splitAt] // left side from separator of existing cells
 
-	return rightCells[0].key, rightCells, nil
+	return &leafSplit{
+		separator:  rightCells[0].key,
+		rightCells: rightCells,
+	}, nil
 }
 
 func decodeLeafNode(page []byte) (*leafNode, error) {
@@ -227,7 +235,7 @@ func (n *leafNode) encodeHeader(page []byte) error {
 
 func (n *leafNode) encodeCells(page []byte) {
 	cellStart := int64(len(page))
-	slotStart := leafNodeHeaderSize
+	slotStart := int64(leafNodeHeaderSize)
 	for _, cell := range n.cells {
 		cellByteCount := leafCellMetadataSize + int64(len(cell.key)) + int64(len(cell.value))
 		cellStart -= cellByteCount

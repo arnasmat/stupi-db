@@ -137,41 +137,46 @@ var (
 	ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
 )
 
+// Put inserts or replaces an entry and copies its bytes before returning.
+// Success updates the cache; Close writes cached pages and metadata to disk.
 func (t *BpTree) Put(key, value []byte) error {
 	if len(key) > maxKeySize {
 		return ErrKeyTooLong
 	}
 
-	// todo - add checks with headers and stuff? but nodetoolarge should coverit ig?
 	entrySize := slotSize + leafCellMetadataSize +
 		int64(len(key)) + int64(len(value))
 	maxEntrySize := int64((t.blockSize - leafNodeHeaderSize) / 4)
 	if entrySize > maxEntrySize {
-		// todo: see if i can extract this or smt + extract the max len
 		return fmt.Errorf("key and value len combined can not exceed %d", maxEntrySize)
 	}
 
-	pageId, leaf, err := t.findLeaf(key)
+	leafId, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return err
 	}
-
-	separator, rightCells, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
+	split, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
 	if err != nil {
 		return err
 	}
-
-	// todo:
-
-	// todo: leaf.next -> rightLeaf and other wiring?
-	rightLeaf := &leafNode{
-		parent: leaf.parent,
-		prev:   pageId,
-		next:   leaf.next,
-		cells:  rightCells,
+	if split == nil {
+		return t.storeNode(leafId, leaf)
 	}
-
-	return nil
+	operation := &putOperation{
+		tree:                   t,
+		pendingNodes:           map[pageId]node{leafId: leaf},
+		root:                   t.root,
+		pageCount:              t.pageCount,
+		remainingFreePageCount: uint64(len(t.freeBlocks)),
+	}
+	rightId, err := operation.createRightLeaf(leafId, leaf, split.rightCells)
+	if err != nil {
+		return err
+	}
+	if err := operation.insertSeparatorIntoParent(leaf.parent, split.separator, rightId); err != nil {
+		return err
+	}
+	return operation.applyOperationToTree()
 }
 
 func (t *BpTree) findLeaf(key []byte) (pageId, *leafNode, error) {

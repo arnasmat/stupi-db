@@ -19,6 +19,12 @@ type internalCell struct {
 	rightChild pageId
 }
 
+type internalSplit struct {
+	separator       []byte
+	rightFirstChild pageId
+	rightCells      []internalCell
+}
+
 const (
 	internalNodeKind         byte  = 2
 	internalNodeHeaderSize   int64 = 1 + 4 + 8 + 8
@@ -32,15 +38,15 @@ type internalPageHeader struct {
 	FirstChildPageId pageId
 }
 
-func (n *internalNode) insertAndSplit(key []byte, rightChild pageId, blocksize uint32) (separator []byte, rightCells []internalCell, err error) {
+func (n *internalNode) insertAndSplit(key []byte, rightChild pageId, blocksize uint32) (*internalSplit, error) {
 	n.insert(key, rightChild)
 
-	err = n.checkPageCapacity(blocksize)
+	err := n.checkPageCapacity(blocksize)
 	if err == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if !errors.Is(err, ErrNodeTooLarge) {
-		return nil, nil, err
+		return nil, err
 	}
 
 	return n.split(blocksize)
@@ -59,15 +65,20 @@ func (n *internalNode) insert(key []byte, rightChild pageId) {
 }
 
 // see comment in leafNode.split()
-func (n *internalNode) split(blockSize uint32) (separator []byte, rightCells []internalCell, err error) {
+func (n *internalNode) split(blockSize uint32) (*internalSplit, error) {
 	splitAt := len(n.cells) / 2
-	separator = n.cells[splitAt].key
+	separator := n.cells[splitAt].key
+	firstChild := n.cells[splitAt].rightChild
 
-	rightCells = slices.Clone(n.cells[splitAt+1:])
+	rightCells := slices.Clone(n.cells[splitAt+1:])
 	n.cells = n.cells[:splitAt:splitAt] // left side from separator of existing cells
 	// todo: a way to fix n next somehow? actually perhaps
 
-	return separator, rightCells, nil
+	return &internalSplit{
+		separator:       separator,
+		rightFirstChild: firstChild,
+		rightCells:      rightCells,
+	}, nil
 }
 
 func (n *internalNode) findChild(key []byte) pageId {
