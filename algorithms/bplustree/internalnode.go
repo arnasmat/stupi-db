@@ -3,6 +3,8 @@ package bplustree
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"slices"
 	"sort"
 )
 
@@ -28,6 +30,44 @@ type internalPageHeader struct {
 	CellCount        uint32
 	ParentPageId     pageId
 	FirstChildPageId pageId
+}
+
+func (n *internalNode) insertAndSplit(key []byte, rightChild pageId, blocksize uint32) (separator []byte, rightCells []internalCell, err error) {
+	n.insert(key, rightChild)
+
+	err = n.checkPageCapacity(blocksize)
+	if err == nil {
+		return nil, nil, nil
+	}
+	if !errors.Is(err, ErrNodeTooLarge) {
+		return nil, nil, err
+	}
+
+	return n.split(blocksize)
+}
+
+func (n *internalNode) insert(key []byte, rightChild pageId) {
+	index, _ := slices.BinarySearchFunc(n.cells, key,
+		func(cell internalCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	n.cells = slices.Insert(n.cells, index, internalCell{
+		key:        key,
+		rightChild: rightChild,
+	})
+}
+
+// see comment in leafNode.split()
+func (n *internalNode) split(blockSize uint32) (separator []byte, rightCells []internalCell, err error) {
+	splitAt := len(n.cells) / 2
+	separator = n.cells[splitAt].key
+
+	rightCells = slices.Clone(n.cells[splitAt+1:])
+	n.cells = n.cells[:splitAt:splitAt] // left side from separator of existing cells
+	// todo: a way to fix n next somehow? actually perhaps
+
+	return separator, rightCells, nil
 }
 
 func (n *internalNode) findChild(key []byte) pageId {

@@ -3,6 +3,7 @@ package bplustree
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"slices"
 )
 
@@ -20,9 +21,9 @@ type leafCell struct {
 }
 
 const (
-	leafNodeKind         byte  = 1
-	leafNodeHeaderSize   int64 = 1 + 4 + 8 + 8 + 8
-	leafCellMetadataSize       = keyLengthSize + valueLengthSize
+	leafNodeKind         byte = 1
+	leafNodeHeaderSize        = 1 + 4 + 8 + 8 + 8
+	leafCellMetadataSize      = keyLengthSize + valueLengthSize
 )
 
 type leafPageHeader struct {
@@ -46,6 +47,49 @@ func (n *leafNode) findKey(key []byte) (value []byte, found bool) {
 	}
 
 	return n.cells[index].value, true
+}
+
+// The caller is responsible for constructing a new right leaf node
+func (n *leafNode) addNewValueOrSplit(key, value []byte, blocksize uint32) (separator []byte, rightCells []leafCell, err error) {
+	n.addNewValue(key, value)
+
+	err = n.checkPageCapacity(blocksize)
+	if err == nil {
+		return nil, nil, nil
+	}
+	if !errors.Is(err, ErrNodeTooLarge) {
+		return nil, nil, err
+	}
+
+	return n.split(blocksize)
+}
+
+func (n *leafNode) addNewValue(key, value []byte) {
+	index, found := slices.BinarySearchFunc(n.cells, key,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	if found {
+		n.cells[index].value = value
+	} else {
+		n.cells = slices.Insert(n.cells, index, leafCell{
+			key:   key,
+			value: value,
+		})
+	}
+}
+
+// this splits if exceeds size, so random issues may happen like we have 4 cells: [3 bytes][3 bytes][2000 bytes][2000 bytes]
+// this should probably be split to distribute size evenly or smt, but currentl this would just split it another way
+// todo: investigate if there's a better approach to store things in a bplustree :D
+func (n *leafNode) split(blocksize uint32) (separator []byte, rightCells []leafCell, err error) {
+	splitAt := len(n.cells) / 2
+
+	rightCells = slices.Clone(n.cells[splitAt:])
+	n.cells = n.cells[:splitAt:splitAt] // left side from separator of existing cells
+
+	return rightCells[0].key, rightCells, nil
 }
 
 func decodeLeafNode(page []byte) (*leafNode, error) {
@@ -148,7 +192,7 @@ func (n *leafNode) encode(blockSize uint32) ([]byte, error) {
 }
 
 func (n *leafNode) checkPageCapacity(blockSize uint32) error {
-	if int64(blockSize) < leafNodeHeaderSize {
+	if blockSize < leafNodeHeaderSize {
 		return ErrInvalidBlockSize
 	}
 

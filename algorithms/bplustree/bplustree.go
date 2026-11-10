@@ -2,6 +2,7 @@ package bplustree
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 )
@@ -110,4 +111,92 @@ func (tree *BpTree) Close() error {
 	}
 
 	return nil
+}
+
+// todo: impl
+//  get(key), X
+//  delete(key),
+//  put(key, value),
+//  getRange(startKey, endKey),
+//  traverse(startKey, pageSize): cursor,
+//  continue(cursor)`
+
+func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
+	_, leaf, err := t.findLeaf(key)
+	if err != nil {
+		return nil, false, err
+	}
+
+	value, found := leaf.findKey(key)
+	return value, found, nil
+}
+
+const maxKeySize = 100
+
+var (
+	ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
+)
+
+func (t *BpTree) Put(key, value []byte) error {
+	if len(key) > maxKeySize {
+		return ErrKeyTooLong
+	}
+
+	// todo - add checks with headers and stuff? but nodetoolarge should coverit ig?
+	entrySize := slotSize + leafCellMetadataSize +
+		int64(len(key)) + int64(len(value))
+	maxEntrySize := int64((t.blockSize - leafNodeHeaderSize) / 4)
+	if entrySize > maxEntrySize {
+		// todo: see if i can extract this or smt + extract the max len
+		return fmt.Errorf("key and value len combined can not exceed %d", maxEntrySize)
+	}
+
+	pageId, leaf, err := t.findLeaf(key)
+	if err != nil {
+		return err
+	}
+
+	separator, rightCells, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
+	if err != nil {
+		return err
+	}
+
+	// todo:
+
+	// todo: leaf.next -> rightLeaf and other wiring?
+	rightLeaf := &leafNode{
+		parent: leaf.parent,
+		prev:   pageId,
+		next:   leaf.next,
+		cells:  rightCells,
+	}
+
+	return nil
+}
+
+func (t *BpTree) findLeaf(key []byte) (pageId, *leafNode, error) {
+	currentPageId := t.root
+
+	for {
+		page, err := t.pager.readBlock(currentPageId)
+		if err != nil {
+			return invalidPageId, nil, err
+		}
+
+		decoded, err := decodeNode(page)
+		if err != nil {
+			return invalidPageId, nil, err
+		}
+
+		switch n := decoded.(type) {
+		case *internalNode:
+			currentPageId = n.findChild(key)
+
+		case *leafNode:
+			return currentPageId, n, nil
+
+		default:
+			return invalidPageId, nil, ErrInvalidNodeKind
+		}
+	}
 }
