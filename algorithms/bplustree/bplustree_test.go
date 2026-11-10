@@ -6,17 +6,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 )
 
 func TestCreatePersistsEmptyRoot(t *testing.T) {
 	t.Parallel()
-	for _, blockSize := range []int{29, 128, 8192} {
+	for _, blockSize := range []uint32{29, 128, 8192} {
 		t.Run(fmt.Sprintf("%d_byte_pages", blockSize), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tree.db")
 			tree, err := Create(path, blockSize)
@@ -31,7 +29,7 @@ func TestCreatePersistsEmptyRoot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(page) != blockSize {
+			if int64(len(page)) != int64(blockSize) {
 				t.Fatalf("data file length = %d, want %d", len(page), blockSize)
 			}
 			root, err := decodeLeafNode(page)
@@ -43,7 +41,7 @@ func TestCreatePersistsEmptyRoot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := bootHeader{blockSize: uint32(blockSize), root: 0, pageCount: 1, level: 1}
+			want := bootHeader{blockSize: blockSize, root: 0, pageCount: 1, level: 1}
 			if header != want || len(free) != 0 {
 				t.Errorf("persisted metadata = %+v, free %v; want %+v, no free pages", header, free, want)
 			}
@@ -68,12 +66,7 @@ func TestCreatePersistsEmptyRoot(t *testing.T) {
 
 func TestCreateRejectsInvalidBlockSizesBeforeCreatingFiles(t *testing.T) {
 	t.Parallel()
-	sizes := []int{-1, 0, 28}
-	if strconv.IntSize == 64 {
-		oversized := uint64(math.MaxUint32) + 1
-		sizes = append(sizes, int(oversized))
-	}
-	for _, size := range sizes {
+	for _, size := range []uint32{0, 28} {
 		t.Run(fmt.Sprintf("%d_bytes", size), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tree.db")
 			if tree, err := Create(path, size); !errors.Is(err, ErrInvalidBlockSize) || tree != nil {

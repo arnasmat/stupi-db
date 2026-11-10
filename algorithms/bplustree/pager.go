@@ -8,8 +8,10 @@ import (
 
 // todo - pager + creation etc functions
 
-var ErrInvalidPageId = errors.New("invalid page ID")
-var ErrInvalidDataSize = errors.New("data should be the same size as blocksize")
+var (
+	ErrInvalidPageId   = errors.New("invalid page ID")
+	ErrInvalidDataSize = errors.New("data should be the same size as blocksize")
+)
 
 type cachedBlock struct {
 	data     []byte
@@ -18,11 +20,11 @@ type cachedBlock struct {
 
 type pager struct {
 	file      *os.File
-	blockSize int
+	blockSize uint32
 	blocks    map[pageId]cachedBlock
 }
 
-func newPager(file *os.File, blockSize int) *pager {
+func newPager(file *os.File, blockSize uint32) *pager {
 	p := &pager{
 		file:      file,
 		blockSize: blockSize,
@@ -33,7 +35,7 @@ func newPager(file *os.File, blockSize int) *pager {
 }
 
 func (p *pager) pageOffset(id pageId) (int64, error) {
-	if p.blockSize <= 0 {
+	if p.blockSize == 0 {
 		return 0, ErrInvalidBlockSize
 	}
 	if id == invalidPageId || uint64(id) >= math.MaxInt64/uint64(p.blockSize) {
@@ -67,7 +69,7 @@ func (p *pager) storeBlock(id pageId, data []byte) error {
 	if _, err := p.pageOffset(id); err != nil {
 		return err
 	}
-	if len(data) != p.blockSize {
+	if int64(len(data)) != int64(p.blockSize) {
 		return ErrInvalidDataSize
 	}
 

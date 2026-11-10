@@ -6,28 +6,24 @@ import (
 	"os"
 )
 
-const minCacheNum = 5
-
 const invalidPageId pageId = math.MaxUint64
 
 type pageId uint64
 
 type BpTree struct {
 	file       *os.File
-	level      int
+	level      uint32
 	root       pageId
 	pageCount  uint64
 	pager      *pager
 	freeBlocks freeList
-	blockSize  int
+	blockSize  uint32
 }
 
 var ErrFileExists = errors.New("tree file already exists, use open instead")
 
-const nodeHeaderSize = 40
-
-func Create(path string, blockSize int) (*BpTree, error) {
-	if blockSize < leafNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
+func Create(path string, blockSize uint32) (*BpTree, error) {
+	if int64(blockSize) < leafNodeHeaderSize {
 		return nil, ErrInvalidBlockSize
 	}
 
@@ -85,7 +81,7 @@ func Open(path string) (*BpTree, error) {
 		return nil, err
 	}
 
-	pager := newPager(file, int(header.blockSize))
+	pager := newPager(file, header.blockSize)
 
 	tree := &BpTree{
 		file:       file,
@@ -93,7 +89,7 @@ func Open(path string) (*BpTree, error) {
 		pageCount:  header.pageCount,
 		freeBlocks: freeList,
 		root:       header.root,
-		blockSize:  int(header.blockSize),
+		blockSize:  header.blockSize,
 		level:      header.level,
 	}
 

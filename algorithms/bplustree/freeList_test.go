@@ -31,7 +31,7 @@ func TestFreeListUsesLastInFirstOutOrder(t *testing.T) {
 	for _, id := range ids {
 		list.push(id)
 	}
-	for i := len(ids) - 1; i >= 0; i-- {
+	for i := int64(len(ids)) - 1; i >= 0; i-- {
 		if id, ok := list.pop(); !ok || id != ids[i] {
 			t.Fatalf("pop = (%d, %t), want (%d, true)", id, ok, ids[i])
 		}

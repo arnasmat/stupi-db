@@ -18,7 +18,7 @@ func TestPagerPageOffset(t *testing.T) {
 	const firstUnaddressablePage = pageId(math.MaxInt64 / blockSize)
 	for _, test := range []struct {
 		name      string
-		blockSize int
+		blockSize uint32
 		id        pageId
 		want      int64
 		wantErr   error
@@ -30,7 +30,6 @@ func TestPagerPageOffset(t *testing.T) {
 		{name: "file range overflow", blockSize: blockSize, id: firstUnaddressablePage, wantErr: ErrInvalidPageId},
 		{name: "invalid sentinel", blockSize: blockSize, id: invalidPageId, wantErr: ErrInvalidPageId},
 		{name: "zero block size", wantErr: ErrInvalidBlockSize},
-		{name: "negative block size", blockSize: -1, wantErr: ErrInvalidBlockSize},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			p := &pager{blockSize: test.blockSize}
@@ -145,7 +144,7 @@ func TestPagerRejectsInvalidStores(t *testing.T) {
 
 func TestPagerReadRejectsMissingAndPartialPages(t *testing.T) {
 	t.Parallel()
-	for _, length := range []int{0, 7, 15} {
+	for _, length := range []uint32{0, 7, 15} {
 		t.Run(fmt.Sprintf("%d_bytes", length), func(t *testing.T) {
 			file := newTestFile(t)
 			if _, err := file.Write(make([]byte, length)); err != nil {

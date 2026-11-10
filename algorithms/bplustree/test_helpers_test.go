@@ -29,13 +29,13 @@ func closeFileOnCleanup(t *testing.T, file *os.File) {
 	})
 }
 
-func mustEncodeNode(t *testing.T, n node, blockSize int) []byte {
+func mustEncodeNode(t *testing.T, n node, blockSize uint32) []byte {
 	t.Helper()
 	page, err := n.encode(blockSize)
 	if err != nil {
 		t.Fatalf("encode %T: %v", n, err)
 	}
-	if len(page) != blockSize {
+	if int64(len(page)) != int64(blockSize) {
 		t.Fatalf("encoded page length = %d, want %d", len(page), blockSize)
 	}
 	return page
@@ -50,7 +50,8 @@ func assertLeafNodeEqual(t *testing.T, got, want *leafNode) {
 	if len(got.cells) != len(want.cells) {
 		t.Fatalf("cell count = %d, want %d", len(got.cells), len(want.cells))
 	}
-	for i, cell := range got.cells {
+	for i := uint64(0); i < uint64(len(got.cells)); i++ {
+		cell := got.cells[i]
 		if !bytes.Equal(cell.key, want.cells[i].key) {
 			t.Errorf("cell %d key = %x, want %x", i, cell.key, want.cells[i].key)
 		}
@@ -69,7 +70,8 @@ func assertInternalNodeEqual(t *testing.T, got, want *internalNode) {
 	if len(got.cells) != len(want.cells) {
 		t.Fatalf("cell count = %d, want %d", len(got.cells), len(want.cells))
 	}
-	for i, cell := range got.cells {
+	for i := uint64(0); i < uint64(len(got.cells)); i++ {
+		cell := got.cells[i]
 		if !bytes.Equal(cell.key, want.cells[i].key) || cell.rightChild != want.cells[i].rightChild {
 			t.Errorf("cell %d = (%x, child %d), want (%x, child %d)",
 				i, cell.key, cell.rightChild, want.cells[i].key, want.cells[i].rightChild)

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,14 +24,14 @@ func writeBootFixture(t *testing.T, treePath, content string) {
 func TestBootRoundTrip(t *testing.T) {
 	t.Parallel()
 	longFreeList := make(freeList, 2048)
-	for i := range longFreeList {
+	for i := uint64(0); i < uint64(len(longFreeList)); i++ {
 		longFreeList[i] = pageId(i + 1)
 	}
 	for _, test := range []struct {
 		name      string
 		root      pageId
 		pageCount uint64
-		level     int
+		level     uint32
 		free      freeList
 	}{
 		{name: "empty free list", root: 0, pageCount: 1, level: 1},
@@ -122,9 +121,6 @@ func TestReadBootRejectsMalformedFiles(t *testing.T) {
 
 func TestReadBootRejectsBlockSizeOverflow(t *testing.T) {
 	t.Parallel()
-	if strconv.IntSize < 64 {
-		t.Skip("overflow is already rejected when scanning into a 32-bit int")
-	}
 	path := filepath.Join(t.TempDir(), "tree.db")
 	writeBootFixture(t, path, "STUPI\n1\n4294967296\n0\n1\n1\n0\n")
 	if _, _, err := readBoot(path); !errors.Is(err, ErrInvalidBlockSize) {

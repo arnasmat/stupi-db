@@ -9,9 +9,11 @@ import (
 	"strings"
 )
 
-const bootPrefix = "STUPI"
-const bootFileSuffix = ".stupiboot"
-const version = "1"
+const (
+	bootPrefix     = "STUPI"
+	bootFileSuffix = ".stupiboot"
+	version        = "1"
+)
 
 const bootFormat = "%s\n%s\n%d\n%d\n%d\n%d\n%d\n"
 
@@ -19,7 +21,7 @@ type bootHeader struct {
 	blockSize uint32
 	root      pageId
 	pageCount uint64
-	level     int
+	level     uint32
 }
 
 // todo: bootfile cjr eiks pakeist, nes pakeiciau bp tree formata, kad butu galima arbitrary values laikty
@@ -30,7 +32,7 @@ func (t *BpTree) writeBoot() error {
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, bootFormat,
-		bootPrefix, version, t.blockSize, t.root, t.pageCount, t.level, len(t.freeBlocks))
+		bootPrefix, version, t.blockSize, t.root, t.pageCount, t.level, uint64(len(t.freeBlocks)))
 	for _, id := range t.freeBlocks {
 		fmt.Fprintf(&sb, "%d\n", id)
 	}
@@ -48,10 +50,12 @@ func (t *BpTree) writeBoot() error {
 	return nil
 }
 
-var ErrNotStupiFile = errors.New("not a stupi boot file")
-var ErrInvalidVersion = errors.New("boot file format version doesn't match")
-var ErrInvalidBlockSize = errors.New("block size is invalid")
-var ErrInvalidFreeCount = errors.New("free count is invalid")
+var (
+	ErrNotStupiFile     = errors.New("not a stupi boot file")
+	ErrInvalidVersion   = errors.New("boot file format version doesn't match")
+	ErrInvalidBlockSize = errors.New("block size is invalid")
+	ErrInvalidFreeCount = errors.New("free count is invalid")
+)
 
 func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	file, err := os.Open(treeFilePath + bootFileSuffix)
@@ -63,10 +67,11 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 
 	reader := bufio.NewReader(file)
 	var prefix, fileVersion string
-	var blockSize, level int
+	var blockSize int64
+	var level uint32
 	var root pageId
 	var pageCount uint64
-	var freeCount int
+	var freeCount int64
 
 	_, err = fmt.Fscanf(reader, bootFormat,
 		&prefix, &fileVersion, &blockSize, &root, &pageCount, &level, &freeCount)
@@ -79,7 +84,7 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	if fileVersion != version {
 		return bootHeader{}, nil, ErrInvalidVersion
 	}
-	if blockSize < leafNodeHeaderSize || uint64(blockSize) > math.MaxUint32 {
+	if blockSize < leafNodeHeaderSize || blockSize > math.MaxUint32 {
 		return bootHeader{}, nil, ErrInvalidBlockSize
 	}
 
@@ -90,7 +95,7 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	freeList := make(freeList, 0, freeCount)
 	var id pageId
 
-	for i := 0; i < freeCount; i++ {
+	for i := int64(0); i < freeCount; i++ {
 		_, err = fmt.Fscanf(reader, "%d\n", &id)
 		if err != nil {
 			return bootHeader{}, nil, err
@@ -107,24 +112,22 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	return header, freeList, nil
 }
 
-func writeContentToTempFile(path string, content string) error {
+func writeContentToTempFile(path string, content string) (err error) {
 	// todo: create some generic way to open and work with files safely?
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
 
-	defer f.Close()
+	defer func() {
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}()
 
-	_, err = f.WriteString(content)
-	if err != nil {
+	if _, err = f.WriteString(content); err != nil {
 		return err
 	}
-
-	err = f.Sync()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return f.Sync()
 }

@@ -11,6 +11,90 @@ import (
 	"testing"
 )
 
+func TestLeafNodeFindKey(t *testing.T) {
+	t.Parallel()
+	populated := &leafNode{cells: []leafCell{
+		{key: []byte("ant"), value: []byte("first")},
+		{key: []byte("cat"), value: []byte("middle")},
+		{key: []byte("dog"), value: []byte("last")},
+	}}
+	binaryKeys := &leafNode{cells: []leafCell{
+		{key: []byte{0}, value: []byte("zero")},
+		{key: []byte{0, 255}, value: []byte("zero prefix")},
+		{key: []byte{128}, value: []byte("high byte")},
+		{key: []byte{255}, value: []byte("maximum byte")},
+	}}
+	for _, test := range []struct {
+		name      string
+		node      *leafNode
+		key       []byte
+		wantValue []byte
+		wantFound bool
+	}{
+		{name: "nil cells", node: &leafNode{}, key: []byte("cat")},
+		{name: "empty cells", node: &leafNode{cells: []leafCell{}}, key: []byte("cat")},
+		{
+			name: "single entry matches",
+			node: &leafNode{cells: []leafCell{{key: []byte("cat"), value: []byte("only")}}},
+			key:  []byte("cat"), wantValue: []byte("only"), wantFound: true,
+		},
+		{name: "first key", node: populated, key: []byte("ant"), wantValue: []byte("first"), wantFound: true},
+		{name: "middle key", node: populated, key: []byte("cat"), wantValue: []byte("middle"), wantFound: true},
+		{name: "last key", node: populated, key: []byte("dog"), wantValue: []byte("last"), wantFound: true},
+		{name: "before first key", node: populated, key: []byte("a")},
+		{name: "between first and middle", node: populated, key: []byte("bee")},
+		{name: "between middle and last", node: populated, key: []byte("cow")},
+		{name: "after last key", node: populated, key: []byte("zebra")},
+		{name: "prefix is not an exact match", node: populated, key: []byte("an")},
+		{name: "longer key is not an exact match", node: populated, key: []byte("antler")},
+		{
+			name: "nil value is a successful lookup",
+			node: &leafNode{cells: []leafCell{{key: []byte("cat"), value: nil}}},
+			key:  []byte("cat"), wantFound: true,
+		},
+		{
+			name: "empty value is a successful lookup",
+			node: &leafNode{cells: []leafCell{{key: []byte("cat"), value: []byte{}}}},
+			key:  []byte("cat"), wantValue: []byte{}, wantFound: true,
+		},
+		{
+			name: "empty key",
+			node: &leafNode{cells: []leafCell{{key: []byte{}, value: []byte("empty key")}}},
+			key:  []byte{}, wantValue: []byte("empty key"), wantFound: true,
+		},
+		{
+			name: "nil key matches empty key",
+			node: &leafNode{cells: []leafCell{{key: []byte{}, value: []byte("empty key")}}},
+			key:  nil, wantValue: []byte("empty key"), wantFound: true,
+		},
+		{name: "nil key absent", node: populated},
+		{name: "zero byte", node: binaryKeys, key: []byte{0}, wantValue: []byte("zero"), wantFound: true},
+		{
+			name: "binary key with shared prefix", node: binaryKeys,
+			key: []byte{0, 255}, wantValue: []byte("zero prefix"), wantFound: true,
+		},
+		{name: "binary gap", node: binaryKeys, key: []byte{0, 1}},
+		{name: "high byte", node: binaryKeys, key: []byte{128}, wantValue: []byte("high byte"), wantFound: true},
+		{
+			name: "maximum byte", node: binaryKeys,
+			key: []byte{255}, wantValue: []byte("maximum byte"), wantFound: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value, found := test.node.findKey(test.key)
+			if found != test.wantFound {
+				t.Fatalf("found = %t, want %t", found, test.wantFound)
+			}
+			if !bytes.Equal(value, test.wantValue) {
+				t.Errorf("value = %x, want %x", value, test.wantValue)
+			}
+			if !found && value != nil {
+				t.Errorf("missing key returned non-nil value: %x", value)
+			}
+		})
+	}
+}
+
 func TestLeafNodePageLayout(t *testing.T) {
 	t.Parallel()
 	want := leafNodeFixture()
@@ -61,10 +145,9 @@ func TestLeafNodeCapacity(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		node      *leafNode
-		blockSize int
+		blockSize uint32
 		want      error
 	}{
-		{name: "negative size", node: &leafNode{}, blockSize: -1, want: ErrInvalidBlockSize},
 		{name: "zero size", node: &leafNode{}, want: ErrInvalidBlockSize},
 		{name: "header truncated", node: &leafNode{}, blockSize: 28, want: ErrInvalidBlockSize},
 		{name: "header exactly fits", node: &leafNode{}, blockSize: 29},
@@ -95,7 +178,7 @@ func TestLeafNodeCapacity(t *testing.T) {
 				}
 				return
 			}
-			if len(page) != test.blockSize {
+			if int64(len(page)) != int64(test.blockSize) {
 				t.Fatalf("page length = %d, want %d", len(page), test.blockSize)
 			}
 			decoded, err := decodeLeafNode(page)
@@ -126,7 +209,7 @@ func TestDecodeLeafNodeRejectsMalformedPages(t *testing.T) {
 	)
 	for _, test := range []struct {
 		name   string
-		offset int
+		offset uint32
 		value  uint32
 		want   error
 	}{
@@ -155,7 +238,7 @@ func TestDecodeLeafNodeRejectsMalformedPages(t *testing.T) {
 func TestDecodeLeafNodeRejectsEveryTruncatedPrefix(t *testing.T) {
 	t.Parallel()
 	page := leafPageFixture()
-	for length := 0; length < len(page); length++ {
+	for length := uint64(0); length < uint64(len(page)); length++ {
 		t.Run(fmt.Sprintf("%d_bytes", length), func(t *testing.T) {
 			if _, err := decodeLeafNode(page[:length]); err == nil {
 				t.Fatal("truncated page decoded successfully")
