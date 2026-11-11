@@ -1,3 +1,5 @@
+// VIBECODED TESTS BY AI
+
 package wal
 
 import (
