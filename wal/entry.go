@@ -12,6 +12,7 @@ const (
 	MaxValueSize = 1 << 20
 	headerSize   = 8
 	minBodySize  = 25
+	maxBodySize  = minBodySize + MaxKeySize + MaxValueSize
 )
 
 var (
