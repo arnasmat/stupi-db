@@ -63,8 +63,19 @@ func TestInternalNodeFindChild(t *testing.T) {
 		{name: "after maximum-byte separator", node: binaryKeys, key: []byte{255, 0}, want: 1 << 40},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.node.findChild(test.key); got != test.want {
+			got, index := test.node.findChild(test.key)
+			if got != test.want {
 				t.Fatalf("child = %d, want %d", got, test.want)
+			}
+			wantIndex := 0
+			for i, cell := range test.node.cells {
+				if cell.rightChild == test.want {
+					wantIndex = i + 1
+					break
+				}
+			}
+			if index != wantIndex {
+				t.Fatalf("child index = %d, want %d", index, wantIndex)
 			}
 		})
 	}

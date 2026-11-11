@@ -133,12 +133,11 @@ func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
 
 const maxKeySize = 100
 
-var (
-	ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
-)
+var ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
 
-// Put inserts or replaces an entry and copies its bytes before returning.
-// Success updates the cache; Close writes cached pages and metadata to disk.
+// todo: blet galimai cia nera very safe? nes jis ideda value i leaf node, bet jei failina kiti dalykai ir pacios operacijos susiknisa tai realiia nepataiso to value :// ffs
+// sugalvot koki geresni modeli sitam ig.. arba bbd kzn
+
 func (t *BpTree) Put(key, value []byte) error {
 	if len(key) > maxKeySize {
 		return ErrKeyTooLong
@@ -155,53 +154,141 @@ func (t *BpTree) Put(key, value []byte) error {
 	if err != nil {
 		return err
 	}
-	split, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
+	splitData, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
 	if err != nil {
 		return err
 	}
-	if split == nil {
+
+	if splitData == nil {
 		return t.storeNode(leafId, leaf)
 	}
-	operation := &putOperation{
+
+	operation := &treeOperation{
 		tree:                   t,
 		pendingNodes:           map[pageId]node{leafId: leaf},
 		root:                   t.root,
+		level:                  t.level,
 		pageCount:              t.pageCount,
 		remainingFreePageCount: uint64(len(t.freeBlocks)),
 	}
-	rightId, err := operation.createRightLeaf(leafId, leaf, split.rightCells)
+	rightId, err := operation.createRightLeaf(leafId, leaf, splitData.rightCells)
 	if err != nil {
 		return err
 	}
-	if err := operation.insertSeparatorIntoParent(leaf.parent, split.separator, rightId); err != nil {
+	if err := operation.insertSeparatorIntoParent(leaf.parent, splitData.separator, rightId); err != nil {
 		return err
+	}
+
+	return operation.applyOperationToTree()
+}
+
+var ErrKeyDoesntExist = errors.New("key does not exist, nothing to delete")
+
+const minLeafRecords = 2
+
+func (t *BpTree) Delete(key []byte) error {
+	leafId, childIndex, parent, leaf, err := t.findLeafWithParent(key)
+	if err != nil {
+		return err
+	}
+
+	if err := leaf.removeKey(key); err != nil {
+		return err
+	}
+
+	// todo: handle deletes in node byte size, not by len. for now tsg sita darau whatever
+	if parent == nil || len(leaf.cells) >= minLeafRecords {
+		return t.storeNode(leafId, leaf)
+	}
+
+	operation := &treeOperation{
+		tree: t,
+		pendingNodes: map[pageId]node{
+			leafId:      leaf,
+			leaf.parent: parent,
+		},
+		root:                   t.root,
+		level:                  t.level,
+		pageCount:              t.pageCount,
+		remainingFreePageCount: uint64(len(t.freeBlocks)),
+	}
+	leafHasNoSiblings := len(parent.cells) == 0
+	if leafHasNoSiblings {
+		if err := operation.rebalanceInternal(leaf.parent); err != nil {
+			return err
+		}
+		if operation.root == leafId {
+			return operation.applyOperationToTree()
+		}
+		parent, err = operation.loadInternalForUpdate(leaf.parent)
+		if err != nil {
+			return err
+		}
+		var found bool
+		childIndex, found = parent.findChildIndex(leafId)
+		if !found {
+			return ErrInvalidPageId
+		}
+	}
+
+	borrowed, err := operation.borrowForLeaf(leaf, parent, childIndex)
+	if err != nil {
+		return err
+	}
+	if borrowed {
+		return operation.applyOperationToTree()
+	}
+
+	merged, err := operation.mergeLeaf(leaf, parent, childIndex)
+	if err != nil {
+		return err
+	}
+	if merged {
+		if err := operation.rebalanceInternal(leaf.parent); err != nil {
+			return err
+		}
 	}
 	return operation.applyOperationToTree()
 }
 
 func (t *BpTree) findLeaf(key []byte) (pageId, *leafNode, error) {
+	leafPageId, _, _, leaf, err := t.findLeafWithParent(key)
+	return leafPageId, leaf, err
+}
+
+func (t *BpTree) findLeafWithParent(key []byte) (leafPageId pageId, leafIdxInParent int, parent *internalNode, leaf *leafNode, err error) {
 	currentPageId := t.root
+	var parentNode *internalNode
 
 	for {
-		page, err := t.pager.readBlock(currentPageId)
+		node, err := t.readAndDecodeNode(currentPageId)
 		if err != nil {
-			return invalidPageId, nil, err
+			return invalidPageId, -1, nil, nil, err
 		}
 
-		decoded, err := decodeNode(page)
-		if err != nil {
-			return invalidPageId, nil, err
-		}
-
-		switch n := decoded.(type) {
+		switch n := node.(type) {
 		case *internalNode:
-			currentPageId = n.findChild(key)
+			parentNode = n
+			currentPageId, leafIdxInParent = n.findChild(key)
 
 		case *leafNode:
-			return currentPageId, n, nil
+			return currentPageId, leafIdxInParent, parentNode, n, nil
 
 		default:
-			return invalidPageId, nil, ErrInvalidNodeKind
+			return invalidPageId, -1, nil, nil, ErrInvalidNodeKind
 		}
 	}
+}
+
+func (t *BpTree) readAndDecodeNode(pageId pageId) (node, error) {
+	page, err := t.pager.readBlock(pageId)
+	if err != nil {
+		return nil, err
+	}
+	node, err := decodeNode(page)
+	if err != nil {
+		return nil, err
+	}
+
+	return node, nil
 }

@@ -45,6 +45,8 @@ func BenchmarkPutSequentialJSON(b *testing.B) {
 	insertTime := b.Elapsed()
 	b.ReportMetric(insertTime.Seconds(), "insert-s")
 	b.ReportMetric(float64(b.N)/insertTime.Seconds(), "inserts/s")
+	b.ReportMetric(float64(tree.level), "levels")
+	b.ReportMetric(float64(tree.pageCount), "pages")
 
 	closeStart := time.Now()
 	if err := tree.Close(); err != nil {

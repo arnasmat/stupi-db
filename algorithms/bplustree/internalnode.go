@@ -49,7 +49,7 @@ func (n *internalNode) insertAndSplit(key []byte, rightChild pageId, blocksize u
 		return nil, err
 	}
 
-	return n.split(blocksize)
+	return n.split()
 }
 
 func (n *internalNode) insert(key []byte, rightChild pageId) {
@@ -65,7 +65,7 @@ func (n *internalNode) insert(key []byte, rightChild pageId) {
 }
 
 // see comment in leafNode.split()
-func (n *internalNode) split(blockSize uint32) (*internalSplit, error) {
+func (n *internalNode) split() (*internalSplit, error) {
 	splitAt := len(n.cells) / 2
 	separator := n.cells[splitAt].key
 	firstChild := n.cells[splitAt].rightChild
@@ -81,15 +81,72 @@ func (n *internalNode) split(blockSize uint32) (*internalSplit, error) {
 	}, nil
 }
 
-func (n *internalNode) findChild(key []byte) pageId {
+func (n *internalNode) findChild(key []byte) (pageId, int) {
 	nextSeparator := sort.Search(len(n.cells), func(i int) bool {
 		return bytes.Compare(n.cells[i].key, key) > 0
 	})
 
-	if nextSeparator == 0 {
+	return n.childAt(nextSeparator), nextSeparator
+}
+
+func (n *internalNode) childAt(index int) pageId {
+	if index == 0 {
 		return n.firstChild
 	}
-	return n.cells[nextSeparator-1].rightChild
+	return n.cells[index-1].rightChild
+}
+
+func (n *internalNode) setSeparatorBeforeChild(childIndex int, key []byte) {
+	n.cells[childIndex-1].key = key
+}
+
+func (n *internalNode) findChildIndex(childId pageId) (int, bool) {
+	if n.firstChild == childId {
+		return 0, true
+	}
+	for i, cell := range n.cells {
+		if cell.rightChild == childId {
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func (n *internalNode) borrowFromLeft(left *internalNode, parentSeparator []byte) (movedChildId pageId, replacementSeparator []byte) {
+	lastIndex := len(left.cells) - 1
+	borrowed := left.cells[lastIndex]
+
+	n.cells = slices.Insert(n.cells, 0, internalCell{key: parentSeparator, rightChild: n.firstChild})
+	n.firstChild = borrowed.rightChild
+	left.cells = slices.Delete(left.cells, lastIndex, len(left.cells))
+	return borrowed.rightChild, borrowed.key
+}
+
+func (n *internalNode) borrowFromRight(right *internalNode, parentSeparator []byte) (movedChildId pageId, replacementSeparator []byte) {
+	movedChildId = right.firstChild
+	promoted := right.cells[0]
+
+	n.cells = append(n.cells, internalCell{key: parentSeparator, rightChild: movedChildId})
+	right.firstChild = promoted.rightChild
+	right.cells = slices.Delete(right.cells, 0, 1)
+	return movedChildId, promoted.key
+}
+
+func (n *internalNode) tryMergeWithRight(right *internalNode, parentSeparator []byte, blockSize uint32) (bool, error) {
+	merged := *n
+	separatorCell := internalCell{key: parentSeparator, rightChild: right.firstChild}
+	merged.cells = slices.Concat(n.cells, []internalCell{separatorCell}, right.cells)
+
+	err := merged.checkPageCapacity(blockSize)
+	if errors.Is(err, ErrNodeTooLarge) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	n.cells = merged.cells
+	return true, nil
 }
 
 func decodeInternalNode(page []byte) (*internalNode, error) {

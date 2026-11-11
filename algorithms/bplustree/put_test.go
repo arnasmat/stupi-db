@@ -285,7 +285,7 @@ func TestPutEncodingErrorPreservesTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := bytes.Clone(tree.pager.blocks[0].data)
-	operation := &putOperation{
+	operation := &treeOperation{
 		tree:      tree,
 		root:      2,
 		pageCount: 3,

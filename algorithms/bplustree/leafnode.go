@@ -100,6 +100,48 @@ func (n *leafNode) split(blocksize uint32) (*leafSplit, error) {
 	}, nil
 }
 
+func (n *leafNode) removeKey(key []byte) error {
+	index, found := slices.BinarySearchFunc(n.cells, key,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	if !found {
+		return ErrKeyDoesntExist
+	}
+
+	n.cells = slices.Delete(n.cells, index, index+1)
+
+	return nil
+}
+
+func (n *leafNode) borrowFromLeft(left *leafNode, count int) {
+	start := len(left.cells) - count
+	n.cells = slices.Insert(n.cells, 0, left.cells[start:]...)
+	left.cells = slices.Delete(left.cells, start, len(left.cells))
+}
+
+func (n *leafNode) borrowFromRight(right *leafNode, count int) {
+	n.cells = append(n.cells, right.cells[:count]...)
+	right.cells = slices.Delete(right.cells, 0, count)
+}
+
+func (n *leafNode) tryMergeWithRight(right *leafNode, blockSize uint32) (bool, error) {
+	merged := *n
+	merged.cells = slices.Concat(n.cells, right.cells)
+
+	err := merged.checkPageCapacity(blockSize)
+	if errors.Is(err, ErrNodeTooLarge) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	n.cells = merged.cells
+	return true, nil
+}
+
 func decodeLeafNode(page []byte) (*leafNode, error) {
 	header, err := decodeLeafHeader(page)
 	if err != nil {
