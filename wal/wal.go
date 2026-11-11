@@ -13,6 +13,9 @@ import (
 // ErrClosed is returned by Append after Close.
 var ErrClosed = errors.New("wal: closed")
 
+// ErrOutOfOrder is returned by Append when e.Index is not the next index.
+var ErrOutOfOrder = errors.New("wal: out of order")
+
 // WAL is an append-only write-ahead log stored in a single file.
 //
 // Each record is framed as:
@@ -30,9 +33,11 @@ var ErrClosed = errors.New("wal: closed")
 //     returns the original error. Close it and Open it again to recover.
 //   - A WAL is safe for concurrent use by multiple goroutines. Appends are
 //     serialized: records are written one at a time, in the order the calls
-//     acquire the lock.
-//   - Append assigns Index; the Index field passed in is ignored.
-//     Indexes are strictly increasing in file order.
+//     acquire the lock. Callers that append from several goroutines must
+//     coordinate index assignment themselves (for example, under the Raft lock).
+//   - The caller assigns Index. Append rejects any entry whose Index is not
+//     exactly one more than the last appended index, so indexes are always
+//     consecutive in file order.
 type WAL struct {
 	mu        sync.Mutex
 	f         *os.File
@@ -125,36 +130,37 @@ func Open(path string) (*WAL, []Entry, error) {
 	return w, entries, nil
 }
 
-// Append writes e to the log, assigns it the next index, and fsyncs.
-// It returns the assigned index.
-func (w *WAL) Append(e Entry) (uint64, error) {
+// Append writes e to the log and fsyncs.
+func (w *WAL) Append(e Entry) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.f == nil {
-		return 0, ErrClosed
+		return ErrClosed
 	}
 
 	if w.err != nil {
-		return 0, w.err
+		return w.err
 	}
 
-	e.Index = w.lastIndex + 1
+	if e.Index != w.lastIndex+1 {
+		return fmt.Errorf("wal: index %d, want %d: %w", e.Index, w.lastIndex+1, ErrOutOfOrder)
+	}
 	buf, err := appendEntry(w.buf[:0], e)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	w.buf = buf
 	if _, err := w.f.Write(buf); err != nil {
 		w.err = fmt.Errorf("wal: write: %w", err)
-		return 0, w.err
+		return w.err
 	}
 	if err := w.f.Sync(); err != nil {
 		w.err = fmt.Errorf("wal: sync: %w", err)
-		return 0, w.err
+		return w.err
 	}
 	w.lastIndex = e.Index
-	return e.Index, nil
+	return nil
 }
 
 // Close flushes and closes the log. Calling Close more than once is safe.
