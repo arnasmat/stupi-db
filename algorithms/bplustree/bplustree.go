@@ -1,10 +1,12 @@
 package bplustree
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"slices"
 )
 
 const invalidPageId pageId = math.MaxUint64
@@ -20,6 +22,23 @@ type BpTree struct {
 	freeBlocks freeList
 	blockSize  uint32
 }
+
+type Entry struct {
+	Key   []byte
+	Value []byte
+}
+
+type Cursor struct {
+	Entries         []Entry
+	HasMore         bool
+	PageSize        int
+	LastReturnedKey []byte
+}
+
+var (
+	ErrInvalidPageSize = errors.New("traversal page size must be greater than zero")
+	ErrInvalidCursor   = errors.New("invalid cursor")
+)
 
 var ErrFileExists = errors.New("tree file already exists, use open instead")
 
@@ -129,6 +148,91 @@ func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
 
 	value, found := leaf.findKey(key)
 	return value, found, nil
+}
+
+func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
+	startAfterEnd := startKey != nil && endKey != nil && bytes.Compare(startKey, endKey) > 0
+	if startAfterEnd {
+		return nil, nil
+	}
+
+	_, leaf, err := t.findLeaf(startKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	return t.collectRangeEntries(leaf, startCellIndex, endKey)
+}
+
+func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
+	if pageSize <= 0 {
+		return nil, ErrInvalidPageSize
+	}
+
+	_, leaf, err := t.findLeaf(startKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	cursor := &Cursor{
+		Entries:  entries,
+		HasMore:  hasMore,
+		PageSize: pageSize,
+	}
+	if hasMore {
+		cursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+	}
+	return cursor, nil
+}
+
+func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
+	if cursor == nil {
+		return nil, ErrInvalidCursor
+	}
+	if !cursor.HasMore {
+		return &Cursor{PageSize: cursor.PageSize}, nil
+	}
+	if cursor.PageSize <= 0 {
+		return nil, ErrInvalidCursor
+	}
+
+	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, found := slices.BinarySearchFunc(leaf.cells, cursor.LastReturnedKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+	if found {
+		startCellIndex++
+	}
+
+	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, cursor.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	nextCursor := &Cursor{
+		Entries:  entries,
+		HasMore:  hasMore,
+		PageSize: cursor.PageSize,
+	}
+	if hasMore {
+		nextCursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+	}
+	return nextCursor, nil
 }
 
 const maxKeySize = 100

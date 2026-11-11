@@ -2,8 +2,7 @@ package bplustree
 
 import "slices"
 
-// kinda like a "transaction" object, so we dont have halfway changed objects if smt runs into an error halfway
-// but this is jut for 1 operation, not real transactions
+// kinda like a "transaction" object that forwards what should be done to the bp tree so it can do it all at once
 type treeOperation struct {
 	tree                   *BpTree
 	pendingNodes           map[pageId]node
