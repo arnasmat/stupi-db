@@ -48,7 +48,7 @@ func Open(path string) (*WAL, error) {
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("wal: seek %q:, %w", path, err)
+		return nil, fmt.Errorf("wal: seek %q: %w", path, err)
 	}
 	return &WAL{f: f, path: path}, nil
 }
