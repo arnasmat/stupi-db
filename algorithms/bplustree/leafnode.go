@@ -66,7 +66,7 @@ func (n *leafNode) addNewValueOrSplit(key, value []byte, blocksize uint32) (*lea
 		return nil, err
 	}
 
-	return n.split(blocksize)
+	return n.split()
 }
 
 func (n *leafNode) addNewValue(key, value []byte) {
@@ -88,8 +88,22 @@ func (n *leafNode) addNewValue(key, value []byte) {
 // this splits if exceeds size, so random issues may happen like we have 4 cells: [3 bytes][3 bytes][2000 bytes][2000 bytes]
 // this should probably be split to distribute size evenly or smt, but currentl this would just split it another way
 // todo: investigate if there's a better approach to store things in a bplustree :D
-func (n *leafNode) split(blocksize uint32) (*leafSplit, error) {
-	splitAt := len(n.cells) / 2
+func (n *leafNode) split() (*leafSplit, error) {
+	var totalCellBytes int64
+	for _, cell := range n.cells {
+		totalCellBytes += slotSize + leafCellMetadataSize + int64(len(cell.key)) + int64(len(cell.value))
+	}
+
+	middlePointBytes := totalCellBytes / 2
+	var scannedCellBytes int64
+	splitAt := 0
+	for index, cell := range n.cells {
+		scannedCellBytes += slotSize + leafCellMetadataSize + int64(len(cell.key)) + int64(len(cell.value))
+		if scannedCellBytes > middlePointBytes {
+			splitAt = index + 1
+			break
+		}
+	}
 
 	rightCells := slices.Clone(n.cells[splitAt:])
 	n.cells = n.cells[:splitAt:splitAt] // left side from separator of existing cells

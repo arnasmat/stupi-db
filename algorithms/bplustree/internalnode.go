@@ -66,7 +66,22 @@ func (n *internalNode) insert(key []byte, rightChild pageId) {
 
 // see comment in leafNode.split()
 func (n *internalNode) split() (*internalSplit, error) {
-	splitAt := len(n.cells) / 2
+	var totalCellBytes int64
+	for _, cell := range n.cells {
+		totalCellBytes += slotSize + internalCellMetadataSize + int64(len(cell.key))
+	}
+
+	middlePointBytes := totalCellBytes / 2
+	var scannedCellBytes int64
+	splitAt := 0
+	for index, cell := range n.cells {
+		scannedCellBytes += slotSize + internalCellMetadataSize + int64(len(cell.key))
+		if scannedCellBytes > middlePointBytes {
+			splitAt = index
+			break
+		}
+	}
+
 	separator := n.cells[splitAt].key
 	firstChild := n.cells[splitAt].rightChild
 
