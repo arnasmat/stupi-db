@@ -23,18 +23,18 @@ func TestLeafSplitResult(t *testing.T) {
 	if err != nil || split == nil {
 		t.Fatalf("overflow insertion = (%v, %v), want a split", split, err)
 	}
-	if string(split.separator) != "c" || len(leaf.cells) != 2 || len(split.rightCells) != 3 {
-		t.Fatalf("separator/left/right = %q/%d/%d, want c/2/3", split.separator, len(leaf.cells), len(split.rightCells))
+	if string(split.separator) != "d" || len(leaf.cells) != 3 || len(split.rightCells) != 2 {
+		t.Fatalf("separator/left/right = %q/%d/%d, want d/3/2", split.separator, len(leaf.cells), len(split.rightCells))
 	}
 	if leaf.parent != 10 || leaf.prev != 11 || leaf.next != 12 {
 		t.Fatal("cell splitting changed tree-owned page links")
 	}
-	for i, key := range []string{"a", "b"} {
+	for i, key := range []string{"a", "b", "c"} {
 		if string(leaf.cells[i].key) != key {
 			t.Fatalf("left cell %d = %q, want %q", i, leaf.cells[i].key, key)
 		}
 	}
-	for i, key := range []string{"c", "d", "e"} {
+	for i, key := range []string{"d", "e"} {
 		if string(split.rightCells[i].key) != key {
 			t.Fatalf("right cell %d = %q, want %q", i, split.rightCells[i].key, key)
 		}
@@ -42,7 +42,7 @@ func TestLeafSplitResult(t *testing.T) {
 	mustEncodeNode(t, leaf, 256)
 	mustEncodeNode(t, &leafNode{parent: 10, prev: 0, next: 12, cells: split.rightCells}, 256)
 	leaf.cells = append(leaf.cells, leafCell{key: []byte("new")})
-	if string(split.rightCells[0].key) != "c" {
+	if string(split.rightCells[0].key) != "d" {
 		t.Fatal("append to left cells overwrote right partition")
 	}
 }
