@@ -10,15 +10,15 @@ import (
 )
 
 func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) error {
-	sc := bufio.NewScanner(in)
+	scanner := bufio.NewScanner(in)
 	for {
 		if prompt != "" {
 			fmt.Fprint(out, prompt)
 		}
-		if !sc.Scan() {
+		if !scanner.Scan() {
 			break
 		}
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(scanner.Text())
 		if line == "exit" || line == "quit" {
 			break
 		}
@@ -33,7 +33,7 @@ func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) e
 		}
 	}
 
-	if err := sc.Err(); err != nil {
+	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read input: %w", err)
 	}
 	return nil

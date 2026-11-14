@@ -43,7 +43,7 @@ func queryGet(storage Storage, args []string) (string, error) {
 		return "", fmt.Errorf("get: %w", err)
 	}
 	if !isFound {
-		return "(nil)", nil
+		return "NOT FOUND", nil
 	}
 	return strconv.Quote(value), nil
 }
@@ -75,7 +75,7 @@ func queryDelete(storage Storage, args []string) (string, error) {
 		return "", fmt.Errorf("del: %w", err)
 	}
 	if !existed {
-		return "(integer) 0", nil
+		return "NOT FOUND", nil
 	}
-	return "(integer) 1", nil
+	return "DELETED", nil
 }
