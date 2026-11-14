@@ -2,8 +2,12 @@ package query
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 )
+
+var ErrSyntax = errors.New("syntax error")
 
 type token struct {
 	value     string
@@ -11,21 +15,76 @@ type token struct {
 }
 
 func lex(line string) ([]token, error) {
-	textSplitByQuotes := strings.Split(line, "\"")
-	if len(textSplitByQuotes)%2 == 0 {
-		return nil, errors.New("unterminated quote")
+	var tokens []token
+	var current strings.Builder
+	inWord := false
+	inQuotes := false
+	quoteStart := 0
+
+	finishWord := func(quoted bool) {
+		tokens = append(tokens, token{value: current.String(), hasQuotes: quoted})
+		current.Reset()
+		inWord = false
 	}
 
-	tokens := []token{}
-	for i := 0; i < len(textSplitByQuotes); i++ {
-		if i%2 == 1 {
-			tokens = append(tokens, token{value: textSplitByQuotes[i], hasQuotes: true})
-		} else {
-			piecesOfText := strings.Fields(textSplitByQuotes[i])
-			for _, pieceOfText := range piecesOfText {
-				tokens = append(tokens, token{value: pieceOfText, hasQuotes: false})
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+
+		if inQuotes {
+			switch c {
+			case '\\':
+				if i+1 >= len(line) {
+					return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
+				}
+				next := line[i+1]
+				if next != '"' && next != '\\' {
+					return nil, syntaxErrorMessage(line, i, `unknown escape (only \" and \\ are allowed)`)
+				}
+				current.WriteByte(next)
+				i++ // skip the escaped character
+			case '"':
+				inQuotes = false
+				finishWord(true)
+				if i+1 < len(line) && !isSpace(line[i+1]) {
+					return nil, syntaxErrorMessage(line, i+1, "expected space after closing quote")
+				}
+			default:
+				current.WriteByte(c)
 			}
+			continue
+		}
+
+		switch {
+		case isSpace(c):
+			if inWord {
+				finishWord(false)
+			}
+		case c == '"':
+			if inWord {
+				return nil, syntaxErrorMessage(line, i, "unexpected quote")
+			}
+			inQuotes = true
+			quoteStart = i
+		default:
+			current.WriteByte(c)
+			inWord = true
 		}
 	}
+
+	if inQuotes {
+		return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
+	}
+	if inWord {
+		finishWord(false)
+	}
 	return tokens, nil
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
+func syntaxErrorMessage(line string, pos int, message string) error {
+	column := utf8.RuneCountInString(line[:pos]) + 1
+	return fmt.Errorf("%w: %s at column %d", ErrSyntax, message, column)
 }

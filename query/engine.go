@@ -22,7 +22,10 @@ func NewEngine(storage Storage) *Engine {
 }
 
 func (engine *Engine) Execute(line string) (string, error) {
-	input := parse(line)
+	input, err := parse(line)
+	if err != nil {
+		return "", err
+	}
 	if input.name == "" {
 		return "", nil
 	}
