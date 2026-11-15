@@ -4,6 +4,7 @@ package wal
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -26,14 +27,21 @@ func openWAL(t *testing.T, path string) (*WAL, []Entry) {
 	return w, entries
 }
 
+// readFile returns the contents of a test-created file.
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // G304: path is always a t.TempDir() file created by the test
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	return data
+}
+
 // readRecords parses every record in the file at path using the entry helpers
 // directly, independent of Open.
 func readRecords(t *testing.T, path string) []Entry {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	data := readFile(t, path)
 	var entries []Entry
 	for len(data) > 0 {
 		body, crc, total := splitRecord(t, data)
@@ -270,10 +278,7 @@ func TestReopenRecoversEntriesAndContinuesIndex(t *testing.T) {
 		mustAppend(t, w, e)
 	}
 	mustClose(t, w)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	before := readFile(t, path)
 
 	w, got := openWAL(t, path)
 	if len(got) != len(want) {
@@ -290,10 +295,7 @@ func TestReopenRecoversEntriesAndContinuesIndex(t *testing.T) {
 	mustAppend(t, w, put(4, "d"))
 	mustClose(t, w)
 
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	after := readFile(t, path)
 	if !bytes.HasPrefix(after, before) {
 		t.Fatal("reopening and appending overwrote existing records")
 	}
@@ -384,7 +386,7 @@ func TestOpenRejectsBadLength(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			full, _ := encodeRecords(t, threeEntries()...)
 			// Corrupt the length field of the first record.
-			full[4], full[5], full[6], full[7] = byte(tt.length), byte(tt.length>>8), byte(tt.length>>16), byte(tt.length>>24)
+			binary.LittleEndian.PutUint32(full[4:8], tt.length)
 
 			path := filepath.Join(t.TempDir(), "wal.log")
 			writeFile(t, path, full)

@@ -9,7 +9,7 @@ import (
 
 const (
 	MaxKeySize   = 1024
-	MaxValueSize = 1 << 20
+	MaxValueSize = 1 << 20 // 1MiB
 	headerSize   = 8
 	minBodySize  = 25
 	maxBodySize  = minBodySize + MaxKeySize + MaxValueSize
