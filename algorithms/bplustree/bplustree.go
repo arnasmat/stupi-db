@@ -1,0 +1,398 @@
+package bplustree
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+)
+
+const invalidPageId pageId = math.MaxUint64
+
+type pageId uint64
+
+type BpTree struct {
+	file       *os.File
+	level      uint32
+	root       pageId
+	pageCount  uint64
+	pager      *pager
+	freeBlocks freeList
+	blockSize  uint32
+}
+
+type Entry struct {
+	Key   []byte
+	Value []byte
+}
+
+type Cursor struct {
+	Entries         []Entry
+	HasMore         bool
+	PageSize        int
+	LastReturnedKey []byte
+}
+
+var (
+	ErrInvalidPageSize = errors.New("traversal page size must be greater than zero")
+	ErrInvalidCursor   = errors.New("invalid cursor")
+)
+
+var ErrFileExists = errors.New("tree file already exists, use open instead")
+
+func Create(path string, blockSize uint32) (*BpTree, error) {
+	if int64(blockSize) < leafNodeHeaderSize {
+		return nil, ErrInvalidBlockSize
+	}
+
+	emptyRoot := &leafNode{
+		parent: invalidPageId,
+		prev:   invalidPageId,
+		next:   invalidPageId,
+	}
+	rootPage, err := emptyRoot.encode(blockSize)
+	if err != nil {
+		return nil, err
+	}
+
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	pager := newPager(f, blockSize)
+
+	if err := pager.storeBlock(0, rootPage); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := pager.writeModifiedBlocks(); err != nil {
+		f.Close()
+		return nil, err
+	}
+
+	t := &BpTree{
+		file:       f,
+		pager:      pager,
+		blockSize:  blockSize,
+		level:      1,
+		root:       0,
+		pageCount:  1,
+		freeBlocks: freeList{},
+	}
+
+	if err := t.writeBoot(); err != nil {
+		f.Close()
+		return nil, err
+	}
+
+	return t, nil
+}
+
+func Open(path string) (*BpTree, error) {
+	header, freeList, err := readBoot(path)
+	if err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(path, os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+
+	pager := newPager(file, header.blockSize)
+
+	tree := &BpTree{
+		file:       file,
+		pager:      pager,
+		pageCount:  header.pageCount,
+		freeBlocks: freeList,
+		root:       header.root,
+		blockSize:  header.blockSize,
+		level:      header.level,
+	}
+
+	return tree, nil
+}
+
+func (tree *BpTree) Close() error {
+	if err := tree.pager.writeModifiedBlocks(); err != nil {
+		return err
+	}
+
+	if err := tree.writeBoot(); err != nil {
+		return err
+	}
+
+	if err := tree.file.Close(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// todo: impl
+//  get(key), X
+//  delete(key),
+//  put(key, value),
+//  getRange(startKey, endKey),
+//  traverse(startKey, pageSize): cursor,
+//  continue(cursor)`
+
+func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
+	_, leaf, err := t.findLeaf(key)
+	if err != nil {
+		return nil, false, err
+	}
+
+	value, found := leaf.findKey(key)
+	return value, found, nil
+}
+
+func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
+	startAfterEnd := startKey != nil && endKey != nil && bytes.Compare(startKey, endKey) > 0
+	if startAfterEnd {
+		return nil, nil
+	}
+
+	_, leaf, err := t.findLeaf(startKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	return t.collectRangeEntries(leaf, startCellIndex, endKey)
+}
+
+func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
+	if pageSize <= 0 {
+		return nil, ErrInvalidPageSize
+	}
+
+	_, leaf, err := t.findLeaf(startKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+
+	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	cursor := &Cursor{
+		Entries:  entries,
+		HasMore:  hasMore,
+		PageSize: pageSize,
+	}
+	if hasMore {
+		cursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+	}
+	return cursor, nil
+}
+
+func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
+	if cursor == nil {
+		return nil, ErrInvalidCursor
+	}
+	if !cursor.HasMore {
+		return &Cursor{PageSize: cursor.PageSize}, nil
+	}
+	if cursor.PageSize <= 0 {
+		return nil, ErrInvalidCursor
+	}
+
+	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
+	if err != nil {
+		return nil, err
+	}
+	startCellIndex, found := slices.BinarySearchFunc(leaf.cells, cursor.LastReturnedKey,
+		func(cell leafCell, target []byte) int {
+			return bytes.Compare(cell.key, target)
+		})
+	if found {
+		startCellIndex++
+	}
+
+	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, cursor.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	nextCursor := &Cursor{
+		Entries:  entries,
+		HasMore:  hasMore,
+		PageSize: cursor.PageSize,
+	}
+	if hasMore {
+		nextCursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+	}
+	return nextCursor, nil
+}
+
+const maxKeySize = 100
+
+var ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
+
+// todo: blet galimai cia nera very safe? nes jis ideda value i leaf node, bet jei failina kiti dalykai ir pacios operacijos susiknisa tai realiia nepataiso to value :// ffs
+// sugalvot koki geresni modeli sitam ig.. arba bbd kzn
+
+func (t *BpTree) Put(key, value []byte) error {
+	if len(key) > maxKeySize {
+		return ErrKeyTooLong
+	}
+
+	entrySize := slotSize + leafCellMetadataSize +
+		int64(len(key)) + int64(len(value))
+	maxEntrySize := int64((t.blockSize - leafNodeHeaderSize) / 4)
+	if entrySize > maxEntrySize {
+		return fmt.Errorf("key and value len combined can not exceed %d", maxEntrySize)
+	}
+
+	leafId, leaf, err := t.findLeaf(key)
+	if err != nil {
+		return err
+	}
+	splitData, err := leaf.addNewValueOrSplit(key, value, t.blockSize)
+	if err != nil {
+		return err
+	}
+
+	if splitData == nil {
+		return t.storeNode(leafId, leaf)
+	}
+
+	operation := &treeOperation{
+		tree:                   t,
+		pendingNodes:           map[pageId]node{leafId: leaf},
+		root:                   t.root,
+		level:                  t.level,
+		pageCount:              t.pageCount,
+		remainingFreePageCount: uint64(len(t.freeBlocks)),
+	}
+	rightId, err := operation.createRightLeaf(leafId, leaf, splitData.rightCells)
+	if err != nil {
+		return err
+	}
+	if err := operation.insertSeparatorIntoParent(leaf.parent, splitData.separator, rightId); err != nil {
+		return err
+	}
+
+	return operation.applyOperationToTree()
+}
+
+var ErrKeyDoesntExist = errors.New("key does not exist, nothing to delete")
+
+const minLeafRecords = 2
+
+func (t *BpTree) Delete(key []byte) error {
+	leafId, childIndex, parent, leaf, err := t.findLeafWithParent(key)
+	if err != nil {
+		return err
+	}
+
+	if err := leaf.removeKey(key); err != nil {
+		return err
+	}
+
+	// todo: handle deletes in node byte size, not by len. for now tsg sita darau whatever
+	if parent == nil || len(leaf.cells) >= minLeafRecords {
+		return t.storeNode(leafId, leaf)
+	}
+
+	operation := &treeOperation{
+		tree: t,
+		pendingNodes: map[pageId]node{
+			leafId:      leaf,
+			leaf.parent: parent,
+		},
+		root:                   t.root,
+		level:                  t.level,
+		pageCount:              t.pageCount,
+		remainingFreePageCount: uint64(len(t.freeBlocks)),
+	}
+	leafHasNoSiblings := len(parent.cells) == 0
+	if leafHasNoSiblings {
+		if err := operation.rebalanceInternal(leaf.parent); err != nil {
+			return err
+		}
+		if operation.root == leafId {
+			return operation.applyOperationToTree()
+		}
+		parent, err = operation.loadInternalForUpdate(leaf.parent)
+		if err != nil {
+			return err
+		}
+		var found bool
+		childIndex, found = parent.findChildIndex(leafId)
+		if !found {
+			return ErrInvalidPageId
+		}
+	}
+
+	borrowed, err := operation.borrowForLeaf(leaf, parent, childIndex)
+	if err != nil {
+		return err
+	}
+	if borrowed {
+		return operation.applyOperationToTree()
+	}
+
+	merged, err := operation.mergeLeaf(leaf, parent, childIndex)
+	if err != nil {
+		return err
+	}
+	if merged {
+		if err := operation.rebalanceInternal(leaf.parent); err != nil {
+			return err
+		}
+	}
+	return operation.applyOperationToTree()
+}
+
+func (t *BpTree) findLeaf(key []byte) (pageId, *leafNode, error) {
+	leafPageId, _, _, leaf, err := t.findLeafWithParent(key)
+	return leafPageId, leaf, err
+}
+
+func (t *BpTree) findLeafWithParent(key []byte) (leafPageId pageId, leafIdxInParent int, parent *internalNode, leaf *leafNode, err error) {
+	currentPageId := t.root
+	var parentNode *internalNode
+
+	for {
+		node, err := t.readAndDecodeNode(currentPageId)
+		if err != nil {
+			return invalidPageId, -1, nil, nil, err
+		}
+
+		switch n := node.(type) {
+		case *internalNode:
+			parentNode = n
+			currentPageId, leafIdxInParent = n.findChild(key)
+
+		case *leafNode:
+			return currentPageId, leafIdxInParent, parentNode, n, nil
+
+		default:
+			return invalidPageId, -1, nil, nil, ErrInvalidNodeKind
+		}
+	}
+}
+
+func (t *BpTree) readAndDecodeNode(pageId pageId) (node, error) {
+	page, err := t.pager.readBlock(pageId)
+	if err != nil {
+		return nil, err
+	}
+	node, err := decodeNode(page)
+	if err != nil {
+		return nil, err
+	}
+
+	return node, nil
+}
