@@ -25,7 +25,7 @@ func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) e
 
 		output, err := engine.Execute(line)
 		if err != nil {
-			fmt.Fprintln(out, "(error)", err)
+			fmt.Fprintln(out, "error:", err)
 			continue
 		}
 		if output != "" {

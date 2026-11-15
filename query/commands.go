@@ -38,14 +38,14 @@ func getCommand() command {
 func queryGet(storage Storage, args []string) (string, error) {
 	key := args[0]
 
-	value, isFound, err := storage.Get(key)
+	value, isFound, err := storage.Get([]byte(key))
 	if err != nil {
 		return "", fmt.Errorf("get: %w", err)
 	}
 	if !isFound {
 		return "NOT FOUND", nil
 	}
-	return strconv.Quote(value), nil
+	return strconv.Quote(string(value)), nil
 }
 
 func putCommand() command {
@@ -56,7 +56,7 @@ func queryPut(storage Storage, args []string) (string, error) {
 	key := args[0]
 	value := args[1]
 
-	err := storage.Put(key, value)
+	err := storage.Put([]byte(key), []byte(value))
 	if err != nil {
 		return "", fmt.Errorf("put: %w", err)
 	}
@@ -70,7 +70,7 @@ func deleteCommand() command {
 func queryDelete(storage Storage, args []string) (string, error) {
 	key := args[0]
 
-	existed, err := storage.Delete(key)
+	existed, err := storage.Delete([]byte(key))
 	if err != nil {
 		return "", fmt.Errorf("del: %w", err)
 	}

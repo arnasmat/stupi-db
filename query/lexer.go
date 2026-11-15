@@ -41,7 +41,7 @@ func lex(line string) ([]token, error) {
 					return nil, syntaxErrorMessage(line, i, `unknown escape (only \" and \\ are allowed)`)
 				}
 				current.WriteByte(next)
-				i++ // skip the escaped character
+				i++
 			case '"':
 				inQuotes = false
 				finishWord(true)
@@ -65,6 +65,8 @@ func lex(line string) ([]token, error) {
 			}
 			inQuotes = true
 			quoteStart = i
+		case isReserved(c):
+			return nil, syntaxErrorMessage(line, i, fmt.Sprintf("reserved character '%c' (put it in quotes to use it in a key or value)", c))
 		default:
 			current.WriteByte(c)
 			inWord = true
@@ -82,6 +84,10 @@ func lex(line string) ([]token, error) {
 
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\t'
+}
+
+func isReserved(c byte) bool {
+	return c == ';' || c == '(' || c == ')'
 }
 
 func syntaxErrorMessage(line string, pos int, message string) error {

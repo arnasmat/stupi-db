@@ -10,8 +10,6 @@ type parsedLine struct {
 	args []string
 }
 
-// parse turns a line into a command name + arguments.
-// A blank line gives an empty name and no error.
 func parse(line string) (parsedLine, error) {
 	tokens, err := lex(line)
 	if err != nil {
