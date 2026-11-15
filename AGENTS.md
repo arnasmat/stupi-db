@@ -2,6 +2,12 @@
 
 Key-value database written in Go. **AI never edits this repository.** All code is written and committed by humans; AI is used only for code review. Review findings may include short illustrative code sketches (a few lines), never applied changes.
 
+## AI-generated tests
+
+Tests can be vibecoded, vibecoded test files should be accompanied by a comment // VIBECODED TESTS BY AI, the only part of the codebase that wasnt properly made by us.
+
+This exception permits AI-written tests; production code remains review-only.
+
 ---
 
 # Code Review Instructions
