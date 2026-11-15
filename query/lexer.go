@@ -1,0 +1,102 @@
+package query
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+var ErrSyntax = errors.New("syntax error")
+
+type token struct {
+	value     string
+	hasQuotes bool
+}
+
+func lex(line string) ([]token, error) {
+	var tokens []token
+	var current strings.Builder
+	inWord := false
+	inQuotes := false
+	quoteChar := byte('"') // which quote opened the current word: " or '
+	quoteStart := 0
+
+	finishWord := func(quoted bool) {
+		tokens = append(tokens, token{value: current.String(), hasQuotes: quoted})
+		current.Reset()
+		inWord = false
+	}
+
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+
+		if inQuotes {
+			switch c {
+			case '\\':
+				if i+1 >= len(line) {
+					return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
+				}
+				next := line[i+1]
+				if next != quoteChar && next != '\\' {
+					return nil, syntaxErrorMessage(line, i, fmt.Sprintf(`unknown escape (only \%c and \\ are allowed)`, quoteChar))
+				}
+				current.WriteByte(next)
+				i++
+			case quoteChar:
+				inQuotes = false
+				finishWord(true)
+				if i+1 < len(line) && !isSpace(line[i+1]) {
+					return nil, syntaxErrorMessage(line, i+1, "expected space after closing quote")
+				}
+			default:
+				current.WriteByte(c)
+			}
+			continue
+		}
+
+		switch {
+		case isSpace(c):
+			if inWord {
+				finishWord(false)
+			}
+		case isQuote(c):
+			if inWord {
+				return nil, syntaxErrorMessage(line, i, "unexpected quote")
+			}
+			inQuotes = true
+			quoteChar = c
+			quoteStart = i
+		case isReserved(c):
+			return nil, syntaxErrorMessage(line, i, fmt.Sprintf("reserved character '%c' (put it in quotes to use it in a key or value)", c))
+		default:
+			current.WriteByte(c)
+			inWord = true
+		}
+	}
+
+	if inQuotes {
+		return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
+	}
+	if inWord {
+		finishWord(false)
+	}
+	return tokens, nil
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
+func isQuote(c byte) bool {
+	return c == '"' || c == '\''
+}
+
+func isReserved(c byte) bool {
+	return c == ';' || c == '(' || c == ')'
+}
+
+func syntaxErrorMessage(line string, pos int, message string) error {
+	column := utf8.RuneCountInString(line[:pos]) + 1
+	return fmt.Errorf("%w: %s at column %d", ErrSyntax, message, column)
+}
