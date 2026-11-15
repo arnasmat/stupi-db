@@ -10,11 +10,7 @@ type parsedLine struct {
 	args []string
 }
 
-func parse(line string) (parsedLine, error) {
-	tokens, err := lex(line)
-	if err != nil {
-		return parsedLine{}, err
-	}
+func parse(tokens []token) (parsedLine, error) {
 	if len(tokens) == 0 {
 		return parsedLine{}, nil
 	}

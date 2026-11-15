@@ -22,20 +22,24 @@ func NewEngine(storage Storage) *Engine {
 }
 
 func (engine *Engine) Execute(line string) (string, error) {
-	input, err := parse(line)
+	tokens, err := lex(line)
 	if err != nil {
 		return "", err
 	}
-	if input.name == "" {
+	parsedLine, err := parse(tokens)
+	if err != nil {
+		return "", err
+	}
+	if parsedLine.name == "" {
 		return "", nil
 	}
 
-	command, ok := engine.commands[input.name]
+	command, ok := engine.commands[parsedLine.name]
 	if !ok {
-		return "", fmt.Errorf("%w '%s'", ErrUnknownCommand, input.name)
+		return "", fmt.Errorf("%w '%s'", ErrUnknownCommand, parsedLine.name)
 	}
-	if len(input.args) != command.argsCount {
+	if len(parsedLine.args) != command.argsCount {
 		return "", fmt.Errorf("%w for %s (usage: %s)", ErrWrongArgsCount, command.name, command.documentation)
 	}
-	return command.query(engine.storage, input.args)
+	return command.query(engine.storage, parsedLine.args)
 }
