@@ -14,7 +14,7 @@ type command struct {
 	query         handler
 }
 
-func commandsRegistry() map[string]command {
+func commands() map[string]command {
 	all := []command{
 		getCommand(),
 		putCommand(),
@@ -23,9 +23,6 @@ func commandsRegistry() map[string]command {
 
 	registry := make(map[string]command)
 	for _, c := range all {
-		if _, alreadyExists := registry[c.name]; alreadyExists {
-			panic("duplicate command: " + c.name)
-		}
 		registry[c.name] = c
 	}
 	return registry

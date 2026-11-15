@@ -5,9 +5,10 @@ import (
 	"fmt"
 )
 
-var ErrUnknownCommand = errors.New("unknown command")
-
-var ErrWrongArgsCount = errors.New("wrong number of arguments")
+var (
+	ErrUnknownCommand = errors.New("unknown command")
+	ErrWrongArgsCount = errors.New("wrong number of arguments")
+)
 
 type Engine struct {
 	storage  Storage
@@ -17,7 +18,7 @@ type Engine struct {
 func NewEngine(storage Storage) *Engine {
 	return &Engine{
 		storage:  storage,
-		commands: commandsRegistry(),
+		commands: commands(),
 	}
 }
 

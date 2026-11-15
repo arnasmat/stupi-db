@@ -13,7 +13,9 @@ func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) e
 	scanner := bufio.NewScanner(in)
 	for {
 		if prompt != "" {
-			fmt.Fprint(out, prompt)
+			if _, err := fmt.Fprint(out, prompt); err != nil {
+				return fmt.Errorf("write output: %w", err)
+			}
 		}
 		if !scanner.Scan() {
 			break
@@ -25,11 +27,15 @@ func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) e
 
 		output, err := engine.Execute(line)
 		if err != nil {
-			fmt.Fprintln(out, "error:", err)
+			if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
+				return fmt.Errorf("write output: %w", writeErr)
+			}
 			continue
 		}
 		if output != "" {
-			fmt.Fprintln(out, output)
+			if _, err := fmt.Fprintln(out, output); err != nil {
+				return fmt.Errorf("write output: %w", err)
+			}
 		}
 	}
 

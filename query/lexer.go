@@ -19,6 +19,7 @@ func lex(line string) ([]token, error) {
 	var current strings.Builder
 	inWord := false
 	inQuotes := false
+	quoteChar := byte('"') // which quote opened the current word: " or '
 	quoteStart := 0
 
 	finishWord := func(quoted bool) {
@@ -37,12 +38,12 @@ func lex(line string) ([]token, error) {
 					return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
 				}
 				next := line[i+1]
-				if next != '"' && next != '\\' {
-					return nil, syntaxErrorMessage(line, i, `unknown escape (only \" and \\ are allowed)`)
+				if next != quoteChar && next != '\\' {
+					return nil, syntaxErrorMessage(line, i, fmt.Sprintf(`unknown escape (only \%c and \\ are allowed)`, quoteChar))
 				}
 				current.WriteByte(next)
 				i++
-			case '"':
+			case quoteChar:
 				inQuotes = false
 				finishWord(true)
 				if i+1 < len(line) && !isSpace(line[i+1]) {
@@ -59,11 +60,12 @@ func lex(line string) ([]token, error) {
 			if inWord {
 				finishWord(false)
 			}
-		case c == '"':
+		case isQuote(c):
 			if inWord {
 				return nil, syntaxErrorMessage(line, i, "unexpected quote")
 			}
 			inQuotes = true
+			quoteChar = c
 			quoteStart = i
 		case isReserved(c):
 			return nil, syntaxErrorMessage(line, i, fmt.Sprintf("reserved character '%c' (put it in quotes to use it in a key or value)", c))
@@ -84,6 +86,10 @@ func lex(line string) ([]token, error) {
 
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\t'
+}
+
+func isQuote(c byte) bool {
+	return c == '"' || c == '\''
 }
 
 func isReserved(c byte) bool {
