@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 )
 
 const invalidPageId pageId = math.MaxUint64
@@ -14,6 +15,7 @@ const invalidPageId pageId = math.MaxUint64
 type pageId uint64
 
 type BpTree struct {
+	mu         sync.Mutex
 	file       *os.File
 	level      uint32
 	root       pageId
@@ -117,6 +119,9 @@ func Open(path string) (*BpTree, error) {
 }
 
 func (tree *BpTree) Close() error {
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		return err
 	}
@@ -132,14 +137,7 @@ func (tree *BpTree) Close() error {
 	return nil
 }
 
-// todo: impl
-//  get(key), X
-//  delete(key),
-//  put(key, value),
-//  getRange(startKey, endKey),
-//  traverse(startKey, pageSize): cursor,
-//  continue(cursor)`
-
+// todo: pagalvot ar Get'us reikia daryt po mutexu ar ne, nes vienu metu darant write ir get gali but not optimal
 func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
 	_, leaf, err := t.findLeaf(key)
 	if err != nil {
@@ -247,6 +245,9 @@ func (t *BpTree) Put(key, value []byte) error {
 		return ErrKeyTooLong
 	}
 
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	entrySize := slotSize + leafCellMetadataSize +
 		int64(len(key)) + int64(len(value))
 	maxEntrySize := int64((t.blockSize - leafNodeHeaderSize) / 4)
@@ -295,6 +296,9 @@ func (t *BpTree) Delete(key []byte) error {
 	if err != nil {
 		return err
 	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
 
 	if err := leaf.removeKey(key); err != nil {
 		return err
