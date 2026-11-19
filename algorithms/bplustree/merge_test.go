@@ -331,7 +331,7 @@ func TestDeleteMergeReadErrorPreservesTree(t *testing.T) {
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		t.Fatal(err)
 	}
-	delete(tree.pager.blocks, 2)
+	tree.pager.discardBlock(2)
 	before := make(map[pageId][]byte, len(tree.pager.blocks))
 	for id, block := range tree.pager.blocks {
 		before[id] = bytes.Clone(block.data)

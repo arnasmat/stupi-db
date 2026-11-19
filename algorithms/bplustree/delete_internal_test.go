@@ -352,7 +352,7 @@ func TestDeleteInternalReadErrorsPreserveTree(t *testing.T) {
 			if err := tree.pager.writeModifiedBlocks(); err != nil {
 				t.Fatal(err)
 			}
-			delete(tree.pager.blocks, test.missing)
+			tree.pager.discardBlock(test.missing)
 			before := make(map[pageId]cachedBlock)
 			for id, block := range tree.pager.blocks {
 				before[id] = cachedBlock{data: bytes.Clone(block.data), modified: block.modified}
