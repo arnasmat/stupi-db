@@ -15,7 +15,7 @@ const invalidPageId pageId = math.MaxUint64
 type pageId uint64
 
 type BpTree struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	file       *os.File
 	level      uint32
 	root       pageId
@@ -137,8 +137,10 @@ func (tree *BpTree) Close() error {
 	return nil
 }
 
-// todo: pagalvot ar Get'us reikia daryt po mutexu ar ne, nes vienu metu darant write ir get gali but not optimal
 func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	_, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return nil, false, err
@@ -153,6 +155,9 @@ func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
 	if startAfterEnd {
 		return nil, nil
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
@@ -170,6 +175,9 @@ func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
 	if pageSize <= 0 {
 		return nil, ErrInvalidPageSize
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
@@ -205,6 +213,9 @@ func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
 	if cursor.PageSize <= 0 {
 		return nil, ErrInvalidCursor
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
 	if err != nil {
