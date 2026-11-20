@@ -292,13 +292,13 @@ var ErrKeyDoesntExist = errors.New("key does not exist, nothing to delete")
 const minLeafRecords = 2
 
 func (t *BpTree) Delete(key []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	leafId, childIndex, parent, leaf, err := t.findLeafWithParent(key)
 	if err != nil {
 		return err
 	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
 
 	if err := leaf.removeKey(key); err != nil {
 		return err
