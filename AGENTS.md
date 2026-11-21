@@ -6,6 +6,7 @@ Key-value database written in Go. **AI never edits this repository.** All code i
 
 Tests can be vibecoded, vibecoded test files should be accompanied by a comment // VIBECODED TESTS BY AI, the only part of the codebase that wasnt properly made by us.
 
+CI setup, github actions can also be AI written.
 This exception permits AI-written tests; production code remains review-only.
 
 ---
