@@ -2,20 +2,21 @@ package bplustree
 
 import (
 	"bufio"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
-	"strings"
 )
 
 const (
 	bootPrefix     = "STUPI"
 	bootFileSuffix = ".stupiboot"
-	version        = "1"
+	version        = 1
 )
 
-const bootFormat = "%s\n%s\n%d\n%d\n%d\n%d\n%d\n"
+const bootFormat = "%s\n%d\n%d\n%d\n%d\n%d\n%d\n"
 
 type bootHeader struct {
 	blockSize uint32
@@ -30,24 +31,22 @@ func (t *BpTree) writeBoot() error {
 	bootFile := t.file.Name() + bootFileSuffix
 	tmpFile := bootFile + ".tmp"
 
-	var sb strings.Builder
-	fmt.Fprintf(&sb, bootFormat,
-		bootPrefix, version, t.blockSize, t.root, t.pageCount, t.level, uint64(len(t.freeBlocks)))
+	content := []byte(bootPrefix)
+	content = append(content, byte(version))
+	content = binary.LittleEndian.AppendUint32(content, t.blockSize)
+	content = binary.LittleEndian.AppendUint64(content, uint64(t.root))
+	content = binary.LittleEndian.AppendUint64(content, t.pageCount)
+	content = binary.LittleEndian.AppendUint32(content, t.level)
+	content = binary.LittleEndian.AppendUint64(content, uint64(len(t.freeBlocks)))
 	for _, id := range t.freeBlocks {
-		fmt.Fprintf(&sb, "%d\n", id)
+		content = binary.LittleEndian.AppendUint64(content, uint64(id))
 	}
 
-	err := writeContentToTempFile(tmpFile, sb.String())
-	if err != nil {
+	if err := writeContentToTempFile(tmpFile, content); err != nil {
 		return err
 	}
 
-	err = os.Rename(tmpFile, bootFile)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return os.Rename(tmpFile, bootFile)
 }
 
 var (
@@ -66,7 +65,8 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	defer file.Close()
 
 	reader := bufio.NewReader(file)
-	var prefix, fileVersion string
+	var prefix string
+	var fileVersion int
 	var blockSize int64
 	var level uint32
 	var root pageId
@@ -112,8 +112,7 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	return header, freeList, nil
 }
 
-func writeContentToTempFile(path string, content string) (err error) {
-	// todo: create some generic way to open and work with files safely?
+func writeContentToTempFile(path string, content []byte) (err error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
@@ -126,8 +125,12 @@ func writeContentToTempFile(path string, content string) (err error) {
 		}
 	}()
 
-	if _, err = f.WriteString(content); err != nil {
+	n, err := f.Write(content)
+	if err != nil {
 		return err
+	}
+	if n != len(content) {
+		return io.ErrShortWrite
 	}
 	return f.Sync()
 }
