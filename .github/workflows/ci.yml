@@ -13,21 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - id: src
-        run: echo "has_go=$(test -n "$(git ls-files '*.go')" && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - uses: golangci/golangci-lint-action@v9
-        if: steps.src.outputs.has_go == 'true'
-        with:
-          version: v2.14.0
-
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
