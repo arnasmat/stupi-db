@@ -125,6 +125,33 @@ func (db *DB) Get(key []byte) ([]byte, bool, error) {
 	return db.tree.Get(key)
 }
 
+func (db *DB) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
+		return []bplustree.Entry{}, ErrClosed
+	}
+	return db.tree.GetRange(startKey, endKey)
+}
+
+func (db *DB) Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
+		return nil, nil, ErrClosed
+	}
+	return db.tree.Traverse(startKey, pageSize)
+}
+
+func (db *DB) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
+		return nil, nil, ErrClosed
+	}
+	return db.tree.Continue(cursor)
+}
+
 func (db *DB) Put(key []byte, value []byte) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
