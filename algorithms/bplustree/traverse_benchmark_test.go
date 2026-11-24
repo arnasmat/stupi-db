@@ -38,18 +38,18 @@ func BenchmarkTraverseMillionSequentialJSON(b *testing.B) {
 	totalBatches := 0
 	b.ReportAllocs()
 	for b.Loop() {
-		cursor, err := tree.Traverse(nil, pageSize)
+		result, cursor, err := tree.Traverse(nil, pageSize)
 		if err != nil {
 			b.Fatal(err)
 		}
-		totalEntries += len(cursor.Entries)
+		totalEntries += len(result.Entries)
 		totalBatches++
-		for cursor.HasMore {
-			cursor, err = tree.Continue(cursor)
+		for result.HasMore {
+			result, cursor, err = tree.Continue(cursor)
 			if err != nil {
 				b.Fatal(err)
 			}
-			totalEntries += len(cursor.Entries)
+			totalEntries += len(result.Entries)
 			totalBatches++
 		}
 	}
