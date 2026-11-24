@@ -3,6 +3,8 @@ package query
 import (
 	"errors"
 	"fmt"
+
+	"github.com/arnasmat/stupi-db/db"
 )
 
 var (
@@ -11,13 +13,13 @@ var (
 )
 
 type Engine struct {
-	db       DB
+	db       *db.DB
 	commands map[string]command
 }
 
-func NewEngine(db DB) *Engine {
+func NewEngine(database *db.DB) *Engine {
 	return &Engine{
-		db:       db,
+		db:       database,
 		commands: commands(),
 	}
 }

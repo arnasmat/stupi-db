@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,6 +38,10 @@ func lex(line string) ([]token, error) {
 				if i+1 >= len(line) {
 					return nil, syntaxErrorMessage(line, quoteStart, "unterminated quote")
 				}
+				if quoteChar == '"' {
+					i++
+					continue
+				}
 				next := line[i+1]
 				if next != quoteChar && next != '\\' {
 					return nil, syntaxErrorMessage(line, i, fmt.Sprintf(`unknown escape (only \%c and \\ are allowed)`, quoteChar))
@@ -44,6 +49,14 @@ func lex(line string) ([]token, error) {
 				current.WriteByte(next)
 				i++
 			case quoteChar:
+				if quoteChar == '"' {
+					value, err := strconv.Unquote(line[quoteStart : i+1])
+					if err != nil {
+						return nil, syntaxErrorMessage(line, quoteStart, err.Error())
+					}
+					current.Reset()
+					current.WriteString(value)
+				}
 				inQuotes = false
 				finishWord(true)
 				if i+1 < len(line) && !isSpace(line[i+1]) {
