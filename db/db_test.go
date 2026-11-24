@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,9 +18,18 @@ import (
 
 const testBlockSize = 4096
 
+func createDB(t *testing.T, dir string) *DB {
+	t.Helper()
+	d, err := Create(dir, testBlockSize)
+	if err != nil {
+		t.Fatalf("Create(%q): %v", dir, err)
+	}
+	return d
+}
+
 func openDB(t *testing.T, dir string) *DB {
 	t.Helper()
-	d, err := Open(dir, testBlockSize)
+	d, err := Open(dir)
 	if err != nil {
 		t.Fatalf("Open(%q): %v", dir, err)
 	}
@@ -74,6 +84,13 @@ func wantMissing(t *testing.T, d *DB, key string) {
 	}
 }
 
+func wantNoFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stat %q: err = %v, want file to not exist", path, err)
+	}
+}
+
 // crash simulates a process crash: file handles are released (so the test can
 // reopen the directory, and t.TempDir cleanup works on Windows), but the tree's
 // cached pages and boot file are never written. Only what the WAL fsynced survives.
@@ -102,16 +119,152 @@ func walSize(t *testing.T, dir string) int64 {
 func key(i int) string   { return fmt.Sprintf("key-%05d", i) }
 func value(i int) string { return fmt.Sprintf("value-%05d-%s", i, bytes.Repeat([]byte("x"), 40)) }
 
-func TestOpenCreatesMissingDirectory(t *testing.T) {
+// --- Create / Open file handling ---
+
+func TestCreateMakesMissingDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "nested", "db")
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	mustPut(t, d, "a", "1")
 	wantValue(t, d, "a", "1")
 	mustClose(t, d)
 }
 
+func TestCreateFailsWhenDatabaseExists(t *testing.T) {
+	dir := t.TempDir()
+	d := createDB(t, dir)
+	mustPut(t, d, "a", "1")
+	mustClose(t, d)
+
+	if d, err := Create(dir, testBlockSize); !errors.Is(err, fs.ErrExist) {
+		if err == nil {
+			_ = d.Close()
+		}
+		t.Fatalf("Create on existing DB: err = %v, want fs.ErrExist", err)
+	}
+
+	// The refused Create must not have damaged the existing database.
+	d = openDB(t, dir)
+	defer mustClose(t, d)
+	wantValue(t, d, "a", "1")
+}
+
+func TestCreateFailsWithLeftoverWAL(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, walFileName), nil, 0o644); err != nil {
+		t.Fatalf("write wal: %v", err)
+	}
+
+	if d, err := Create(dir, testBlockSize); !errors.Is(err, fs.ErrExist) {
+		if err == nil {
+			_ = d.Close()
+		}
+		t.Fatalf("Create with leftover WAL: err = %v, want fs.ErrExist", err)
+	}
+	wantNoFile(t, filepath.Join(dir, treeFileName))
+}
+
+func TestOpenFailsWhenDatabaseMissing(t *testing.T) {
+	tests := []struct {
+		name string
+		dir  func(t *testing.T) string
+	}{
+		{"empty directory", func(t *testing.T) string { return t.TempDir() }},
+		{"directory does not exist", func(t *testing.T) string { return filepath.Join(t.TempDir(), "nope") }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tc.dir(t)
+			if d, err := Open(dir); !errors.Is(err, fs.ErrNotExist) {
+				if err == nil {
+					_ = d.Close()
+				}
+				t.Fatalf("Open: err = %v, want fs.ErrNotExist", err)
+			}
+			wantNoFile(t, filepath.Join(dir, walFileName))
+			wantNoFile(t, filepath.Join(dir, treeFileName))
+		})
+	}
+}
+
+func TestOpenFailsWhenWALMissing(t *testing.T) {
+	dir := t.TempDir()
+	d := createDB(t, dir)
+	mustPut(t, d, "a", "1")
+	mustClose(t, d)
+
+	walPath := filepath.Join(dir, walFileName)
+	if err := os.Remove(walPath); err != nil {
+		t.Fatalf("remove wal: %v", err)
+	}
+
+	if d, err := Open(dir); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			_ = d.Close()
+		}
+		t.Fatalf("Open without WAL: err = %v, want fs.ErrNotExist", err)
+	}
+	// Open must not silently recreate an empty WAL.
+	wantNoFile(t, walPath)
+}
+
+func TestOpenFailsWhenTreeMissing(t *testing.T) {
+	dir := t.TempDir()
+	d := createDB(t, dir)
+	mustPut(t, d, "a", "1")
+	mustClose(t, d)
+
+	if err := os.Remove(filepath.Join(dir, treeFileName)); err != nil {
+		t.Fatalf("remove tree: %v", err)
+	}
+
+	if d, err := Open(dir); err == nil {
+		_ = d.Close()
+		t.Fatal("Open without tree file: got nil error")
+	}
+}
+
+func TestOpenFailsOnCorruptWAL(t *testing.T) {
+	dir := t.TempDir()
+	mustClose(t, createDB(t, dir))
+
+	// A full header whose length field is below the minimum body size.
+	var rec [16]byte
+	binary.LittleEndian.PutUint32(rec[4:8], 5)
+	if err := os.WriteFile(filepath.Join(dir, walFileName), rec[:], 0o644); err != nil {
+		t.Fatalf("write wal: %v", err)
+	}
+
+	if d, err := Open(dir); err == nil {
+		_ = d.Close()
+		t.Fatal("Open: got nil error for corrupt WAL")
+	}
+	// t.TempDir cleanup fails on Windows if Open leaked the tree file handle.
+}
+
+func TestOpenFailsWhenWALCannotBeOpened(t *testing.T) {
+	dir := t.TempDir()
+	mustClose(t, createDB(t, dir))
+
+	// A directory where the WAL file should be: the existence check passes,
+	// but wal.Open fails and w stays nil.
+	walPath := filepath.Join(dir, walFileName)
+	if err := os.Remove(walPath); err != nil {
+		t.Fatalf("remove wal: %v", err)
+	}
+	if err := os.Mkdir(walPath, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if d, err := Open(dir); err == nil { // must return an error, not panic
+		_ = d.Close()
+		t.Fatal("Open: got nil error when WAL path is a directory")
+	}
+}
+
+// --- Basic operations ---
+
 func TestPutGetDelete(t *testing.T) {
-	d := openDB(t, t.TempDir())
+	d := createDB(t, t.TempDir())
 	defer mustClose(t, d)
 
 	wantMissing(t, d, "a")
@@ -129,7 +282,7 @@ func TestPutGetDelete(t *testing.T) {
 }
 
 func TestPutCopiesCallerBuffers(t *testing.T) {
-	d := openDB(t, t.TempDir())
+	d := createDB(t, t.TempDir())
 	defer mustClose(t, d)
 
 	k := []byte("k")
@@ -146,7 +299,7 @@ func TestPutCopiesCallerBuffers(t *testing.T) {
 
 func TestDeleteMissingKeyIsNotLogged(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	defer mustClose(t, d)
 
 	mustPut(t, d, "a", "1")
@@ -176,7 +329,7 @@ func TestOversizedEntryRejectedBeforeLogging(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			d := openDB(t, dir)
+			d := createDB(t, dir)
 
 			err := d.Put(tc.key, tc.value)
 			if err == nil {
@@ -202,9 +355,11 @@ func TestOversizedEntryRejectedBeforeLogging(t *testing.T) {
 	}
 }
 
+// --- Recovery ---
+
 func TestReopenAfterClose(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	for i := range 300 {
 		mustPut(t, d, key(i), value(i))
 	}
@@ -226,7 +381,7 @@ func TestReopenAfterClose(t *testing.T) {
 
 func TestCrashRecoveryFromWALOnly(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	for i := range 300 {
 		mustPut(t, d, key(i), value(i))
 	}
@@ -253,7 +408,7 @@ func TestCrashRecoveryFromWALOnly(t *testing.T) {
 func TestCrashAfterCleanCloseReplaysOnFlushedTree(t *testing.T) {
 	dir := t.TempDir()
 
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	mustPut(t, d, "a", "1")
 	mustPut(t, d, "b", "1")
 	mustPut(t, d, "gone-before-close", "1")
@@ -276,7 +431,7 @@ func TestCrashAfterCleanCloseReplaysOnFlushedTree(t *testing.T) {
 
 func TestRepeatedReopenIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	mustPut(t, d, "a", "1")
 	mustPut(t, d, "b", "1")
 	mustDelete(t, d, "a")
@@ -294,7 +449,7 @@ func TestRepeatedReopenIsIdempotent(t *testing.T) {
 func TestIndexContinuesAfterReopen(t *testing.T) {
 	dir := t.TempDir()
 
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	if d.nextIndex != 1 {
 		t.Fatalf("fresh DB nextIndex = %d, want 1", d.nextIndex)
 	}
@@ -319,7 +474,7 @@ func TestIndexContinuesAfterReopen(t *testing.T) {
 
 func TestTornWALTailIsDropped(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	mustPut(t, d, "a", "1")
 	mustPut(t, d, "b", "1")
 	crash(t, d)
@@ -344,40 +499,10 @@ func TestTornWALTailIsDropped(t *testing.T) {
 	wantValue(t, d, "c", "1")
 }
 
-func TestOpenFailsOnCorruptWAL(t *testing.T) {
-	dir := t.TempDir()
-
-	// A full header whose length field is below the minimum body size.
-	var rec [16]byte
-	binary.LittleEndian.PutUint32(rec[4:8], 5)
-	if err := os.WriteFile(filepath.Join(dir, walFileName), rec[:], 0o644); err != nil {
-		t.Fatalf("write wal: %v", err)
-	}
-
-	d, err := Open(dir, testBlockSize)
-	if err == nil {
-		_ = d.Close()
-		t.Fatal("Open: got nil error for corrupt WAL")
-	}
-	// t.TempDir cleanup fails on Windows if Open leaked the tree file handle.
-}
-
-func TestOpenFailsWhenWALCannotBeOpened(t *testing.T) {
-	dir := t.TempDir()
-	// A directory where the WAL file should be: wal.Open fails, w stays nil.
-	if err := os.Mkdir(filepath.Join(dir, walFileName), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	d, err := Open(dir, testBlockSize) // must return an error, not panic
-	if err == nil {
-		_ = d.Close()
-		t.Fatal("Open: got nil error when WAL path is a directory")
-	}
-}
+// --- Sticky error and lifecycle ---
 
 func TestStickyErrorBlocksWrites(t *testing.T) {
-	d := openDB(t, t.TempDir())
+	d := createDB(t, t.TempDir())
 	mustPut(t, d, "a", "1")
 
 	boom := errors.New("boom")
@@ -397,7 +522,7 @@ func TestStickyErrorBlocksWrites(t *testing.T) {
 func TestCloseWithStickyErrorDiscardsTreeAndRecoversFromWAL(t *testing.T) {
 	dir := t.TempDir()
 
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 	mustPut(t, d, "flushed", "1")
 	mustClose(t, d)
 
@@ -416,7 +541,7 @@ func TestCloseWithStickyErrorDiscardsTreeAndRecoversFromWAL(t *testing.T) {
 }
 
 func TestOperationsAfterClose(t *testing.T) {
-	d := openDB(t, t.TempDir())
+	d := createDB(t, t.TempDir())
 	mustClose(t, d)
 
 	if err := d.Close(); !errors.Is(err, ErrClosed) {
@@ -433,9 +558,11 @@ func TestOperationsAfterClose(t *testing.T) {
 	}
 }
 
+// --- Concurrency (run with -race) ---
+
 func TestConcurrentPuts(t *testing.T) {
 	dir := t.TempDir()
-	d := openDB(t, dir)
+	d := createDB(t, dir)
 
 	const workers, perWorker = 8, 25
 	var wg sync.WaitGroup
@@ -466,7 +593,7 @@ func TestConcurrentPuts(t *testing.T) {
 }
 
 func TestConcurrentPutAndClose(t *testing.T) {
-	d := openDB(t, t.TempDir())
+	d := createDB(t, t.TempDir())
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})

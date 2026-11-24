@@ -51,27 +51,39 @@ func (d *DB) replay(entries []wal.Entry, appliedIndex uint64) error {
 	return nil
 }
 
-func Open(dir string, blockSize uint32) (*DB, error) {
+func Create(dir string, blockSize uint32) (*DB, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("db: make directory %q: %w", dir, err)
 	}
 
-	treePath := filepath.Join(dir, treeFileName)
-
-	var tree *bplustree.BpTree
-	_, err := os.Stat(treePath)
-	switch {
-	case err == nil:
-		tree, err = bplustree.Open(treePath)
-	case errors.Is(err, fs.ErrNotExist):
-		tree, err = bplustree.Create(treePath, blockSize)
-	default:
-		return nil, fmt.Errorf("db: stat %q: %w", treePath, err)
+	walPath := filepath.Join(dir, walFileName)
+	if _, err := os.Stat(walPath); err == nil {
+		return nil, fmt.Errorf("db: create: wal already exists: %w", fs.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("db: create: stat wal: %w", err)
 	}
+
+	tree, err := bplustree.Create(filepath.Join(dir, treeFileName), blockSize)
+	if err != nil {
+		return nil, fmt.Errorf("db: create tree: %w", err)
+	}
+	return openWithTree(dir, tree)
+}
+
+func Open(dir string) (*DB, error) {
+	walPath := filepath.Join(dir, walFileName)
+	if _, err := os.Stat(walPath); err != nil {
+		return nil, fmt.Errorf("db: open wal: %w", err)
+	}
+
+	tree, err := bplustree.Open(filepath.Join(dir, treeFileName))
 	if err != nil {
 		return nil, fmt.Errorf("db: open tree: %w", err)
 	}
+	return openWithTree(dir, tree)
+}
 
+func openWithTree(dir string, tree *bplustree.BpTree) (*DB, error) {
 	var w *wal.WAL
 	ok := false
 	defer func() {
@@ -85,7 +97,7 @@ func Open(dir string, blockSize uint32) (*DB, error) {
 
 	walPath := filepath.Join(dir, walFileName)
 	var entries []wal.Entry
-	w, entries, err = wal.Open(walPath)
+	w, entries, err := wal.Open(walPath)
 
 	if err != nil {
 		return nil, fmt.Errorf("db: open wal: %w", err)
