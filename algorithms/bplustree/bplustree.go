@@ -117,11 +117,7 @@ func Open(path string) (*BpTree, error) {
 }
 
 func (tree *BpTree) Abort() error {
-	if err := tree.file.Close(); err != nil {
-		return err
-	}
-
-	return nil
+	return tree.file.Close()
 }
 
 func (tree *BpTree) Close() error {

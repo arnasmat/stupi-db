@@ -92,7 +92,7 @@ func crash(t *testing.T, d *DB) {
 
 func walSize(t *testing.T, dir string) int64 {
 	t.Helper()
-	info, err := os.Stat(filepath.Join(dir, "wal.db"))
+	info, err := os.Stat(filepath.Join(dir, walFileName))
 	if err != nil {
 		t.Fatalf("stat wal: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestTornWALTailIsDropped(t *testing.T) {
 	crash(t, d)
 
 	// A crash mid-append leaves a partial record at the end of the log.
-	f, err := os.OpenFile(filepath.Join(dir, "wal.db"), os.O_WRONLY|os.O_APPEND, 0)
+	f, err := os.OpenFile(filepath.Join(dir, walFileName), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatalf("open wal: %v", err)
 	}
@@ -350,7 +350,7 @@ func TestOpenFailsOnCorruptWAL(t *testing.T) {
 	// A full header whose length field is below the minimum body size.
 	var rec [16]byte
 	binary.LittleEndian.PutUint32(rec[4:8], 5)
-	if err := os.WriteFile(filepath.Join(dir, "wal.db"), rec[:], 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, walFileName), rec[:], 0o644); err != nil {
 		t.Fatalf("write wal: %v", err)
 	}
 
@@ -365,7 +365,7 @@ func TestOpenFailsOnCorruptWAL(t *testing.T) {
 func TestOpenFailsWhenWALCannotBeOpened(t *testing.T) {
 	dir := t.TempDir()
 	// A directory where the WAL file should be: wal.Open fails, w stays nil.
-	if err := os.Mkdir(filepath.Join(dir, "wal.db"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, walFileName), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 

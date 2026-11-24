@@ -12,6 +12,11 @@ import (
 	"github.com/arnasmat/stupi-db/wal"
 )
 
+const (
+	treeFileName = "tree.db"
+	walFileName  = "wal.db"
+)
+
 var ErrClosed = errors.New("db: closed")
 
 type DB struct {
@@ -39,9 +44,6 @@ func (d *DB) replay(entries []wal.Entry, appliedIndex uint64) error {
 			continue
 		}
 		err := d.apply(e)
-		if errors.Is(err, bplustree.ErrKeyDoesntExist) {
-			continue
-		}
 		if err != nil {
 			return fmt.Errorf("db: replay index %d: %w", e.Index, err)
 		}
@@ -54,7 +56,7 @@ func Open(dir string, blockSize uint32) (*DB, error) {
 		return nil, fmt.Errorf("db: make directory %q: %w", dir, err)
 	}
 
-	treePath := filepath.Join(dir, "tree.db")
+	treePath := filepath.Join(dir, treeFileName)
 
 	var tree *bplustree.BpTree
 	_, err := os.Stat(treePath)
@@ -81,7 +83,7 @@ func Open(dir string, blockSize uint32) (*DB, error) {
 		}
 	}()
 
-	walPath := filepath.Join(dir, "wal.db")
+	walPath := filepath.Join(dir, walFileName)
 	var entries []wal.Entry
 	w, entries, err = wal.Open(walPath)
 
@@ -177,5 +179,4 @@ func (d *DB) Close() error {
 	walErr := d.wal.Close()
 	d.tree, d.wal = nil, nil
 	return errors.Join(d.err, treeErr, walErr)
-
 }
