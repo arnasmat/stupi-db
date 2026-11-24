@@ -11,13 +11,13 @@ var (
 )
 
 type Engine struct {
-	storage  Storage
+	db       DB
 	commands map[string]command
 }
 
-func NewEngine(storage Storage) *Engine {
+func NewEngine(db DB) *Engine {
 	return &Engine{
-		storage:  storage,
+		db:       db,
 		commands: commands(),
 	}
 }
@@ -42,5 +42,5 @@ func (engine *Engine) Execute(line string) (string, error) {
 	if len(parsedLine.args) != command.argsCount {
 		return "", fmt.Errorf("%w for %s (usage: %s)", ErrWrongArgsCount, command.name, command.documentation)
 	}
-	return command.query(engine.storage, parsedLine.args)
+	return command.query(engine.db, parsedLine.args)
 }

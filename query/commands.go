@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-type handler func(storage Storage, args []string) (string, error)
+type handler func(db *DB, args []string) (string, error)
 
 type command struct {
 	name          string
@@ -32,7 +32,7 @@ func getCommand() command {
 	return command{name: "GET", argsCount: 1, documentation: "GET <key>", query: queryGet}
 }
 
-func queryGet(storage Storage, args []string) (string, error) {
+func queryGet(storage DB, args []string) (string, error) {
 	key := args[0]
 
 	value, isFound, err := storage.Get([]byte(key))
@@ -49,7 +49,7 @@ func putCommand() command {
 	return command{name: "PUT", argsCount: 2, documentation: "PUT <key> <value>", query: queryPut}
 }
 
-func queryPut(storage Storage, args []string) (string, error) {
+func queryPut(storage DB, args []string) (string, error) {
 	key := args[0]
 	value := args[1]
 
@@ -64,7 +64,7 @@ func deleteCommand() command {
 	return command{name: "DEL", argsCount: 1, documentation: "DEL <key>", query: queryDelete}
 }
 
-func queryDelete(storage Storage, args []string) (string, error) {
+func queryDelete(storage DB, args []string) (string, error) {
 	key := args[0]
 
 	existed, err := storage.Delete([]byte(key))
