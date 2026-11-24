@@ -18,13 +18,13 @@ const (
 )
 
 var ErrClosed = errors.New("db: closed")
+var ErrAborted = errors.New("db: aborted after failure, reopen the database")
 
 type DB struct {
 	mu        sync.Mutex
 	wal       *wal.WAL
 	tree      *bplustree.BpTree
 	nextIndex uint64
-	err       error
 }
 
 func (d *DB) apply(e wal.Entry) error {
@@ -130,9 +130,6 @@ func (d *DB) Put(key []byte, value []byte) error {
 	if d.tree == nil {
 		return ErrClosed
 	}
-	if d.err != nil {
-		return d.err
-	}
 	if err := d.tree.ValidatePut(key, value); err != nil {
 		return err
 	}
@@ -142,9 +139,9 @@ func (d *DB) Put(key []byte, value []byte) error {
 	}
 	d.nextIndex++
 	if err := d.apply(e); err != nil {
-		d.err = fmt.Errorf("db: tree diverged from wal: %w", err)
-		return d.err
+		return d.abort(err)
 	}
+
 	return nil
 }
 
@@ -153,9 +150,6 @@ func (d *DB) Delete(key []byte) (bool, error) {
 	defer d.mu.Unlock()
 	if d.tree == nil {
 		return false, ErrClosed
-	}
-	if d.err != nil {
-		return false, d.err
 	}
 	_, found, err := d.tree.Get(key)
 	if err != nil {
@@ -170,9 +164,9 @@ func (d *DB) Delete(key []byte) (bool, error) {
 	}
 	d.nextIndex++
 	if err := d.apply(e); err != nil {
-		d.err = fmt.Errorf("db: tree diverged from wal: %w", err)
-		return false, d.err
+		return false, d.abort(err)
 	}
+
 	return true, nil
 }
 
@@ -182,13 +176,15 @@ func (d *DB) Close() error {
 	if d.tree == nil {
 		return ErrClosed
 	}
-	var treeErr error
-	if d.err != nil {
-		treeErr = d.tree.Abort()
-	} else {
-		treeErr = d.tree.Close()
-	}
+	treeErr := d.tree.Close()
 	walErr := d.wal.Close()
 	d.tree, d.wal = nil, nil
-	return errors.Join(d.err, treeErr, walErr)
+	return errors.Join(treeErr, walErr)
+}
+
+func (d *DB) abort(cause error) error {
+	_ = d.tree.Abort()
+	_ = d.wal.Close()
+	d.tree, d.wal = nil, nil
+	return fmt.Errorf("%w: %w", ErrAborted, cause)
 }

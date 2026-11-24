@@ -341,8 +341,8 @@ func TestOversizedEntryRejectedBeforeLogging(t *testing.T) {
 			if got := walSize(t, dir); got != 0 {
 				t.Fatalf("wal size = %d after rejected Put, want 0", got)
 			}
-			if d.err != nil {
-				t.Fatalf("rejected Put set sticky error: %v", d.err)
+			if d.tree == nil {
+				t.Fatal("rejected Put aborted the DB")
 			}
 
 			// The DB must still accept valid writes and reopen cleanly.
@@ -499,45 +499,84 @@ func TestTornWALTailIsDropped(t *testing.T) {
 	wantValue(t, d, "c", "1")
 }
 
-// --- Sticky error and lifecycle ---
+// --- Abort and lifecycle ---
 
-func TestStickyErrorBlocksWrites(t *testing.T) {
-	d := createDB(t, t.TempDir())
-	mustPut(t, d, "a", "1")
-
-	boom := errors.New("boom")
-	d.err = boom
-
-	if err := d.Put([]byte("b"), []byte("1")); !errors.Is(err, boom) {
-		t.Fatalf("Put with sticky error = %v, want boom", err)
-	}
-	if _, err := d.Delete([]byte("a")); !errors.Is(err, boom) {
-		t.Fatalf("Delete with sticky error = %v, want boom", err)
-	}
-	if err := d.Close(); !errors.Is(err, boom) {
-		t.Fatalf("Close with sticky error = %v, want boom", err)
-	}
-}
-
-func TestCloseWithStickyErrorDiscardsTreeAndRecoversFromWAL(t *testing.T) {
+// TestTreeFailureAbortsAndRecoversFromWAL forces tree.Put to fail after the WAL
+// append succeeded: the DB's tree is swapped for one with a cold pager cache
+// whose file is then closed, so reading an uncached leaf fails.
+func TestTreeFailureAbortsAndRecoversFromWAL(t *testing.T) {
 	dir := t.TempDir()
+	treePath := filepath.Join(dir, treeFileName)
 
+	// A multi-leaf tree on disk, so different keys live on different pages.
 	d := createDB(t, dir)
-	mustPut(t, d, "flushed", "1")
+	for i := range 300 {
+		mustPut(t, d, key(i), value(i))
+	}
 	mustClose(t, d)
 
+	// Open replays the WAL, which loads every page into the cache. Replace the
+	// tree with a freshly opened one so most pages have to be read from disk.
 	d = openDB(t, dir)
-	mustPut(t, d, "logged", "1")
-	d.err = errors.New("boom")
-	if err := d.Close(); err == nil {
-		t.Fatal("Close: got nil error, want sticky error")
+	if err := d.tree.Abort(); err != nil {
+		t.Fatalf("abort replayed tree: %v", err)
+	}
+	cold, err := bplustree.Open(treePath)
+	if err != nil {
+		t.Fatalf("open cold tree: %v", err)
+	}
+	d.tree = cold
+
+	// Dirty a page in the cache without logging it: it must never reach disk.
+	if err := cold.Put([]byte(key(0)), []byte("dirty-in-cache")); err != nil {
+		t.Fatalf("cold Put: %v", err)
+	}
+	onDisk, err := os.ReadFile(treePath)
+	if err != nil {
+		t.Fatalf("read tree file: %v", err)
 	}
 
-	// Close aborted the tree (no flush) but released both files.
+	if err := cold.Abort(); err != nil { // simulate the tree's file failing
+		t.Fatalf("close cold tree file: %v", err)
+	}
+	err = d.Put([]byte(key(299)), []byte("logged-then-failed")) // last leaf is not cached
+	if !errors.Is(err, ErrAborted) {
+		t.Fatalf("Put with failing tree = %v, want ErrAborted", err)
+	}
+
+	// Abort must discard the cached tree, not flush it over the good file.
+	afterAbort, err := os.ReadFile(treePath)
+	if err != nil {
+		t.Fatalf("read tree file: %v", err)
+	}
+	if !bytes.Equal(onDisk, afterAbort) {
+		t.Fatal("tree file changed during abort: dirty pages were flushed")
+	}
+
+	// Every operation on the aborted DB reports it as closed.
+	if _, _, err := d.Get([]byte(key(1))); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Get after abort = %v, want ErrClosed", err)
+	}
+	if err := d.Put([]byte("x"), []byte("1")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Put after abort = %v, want ErrClosed", err)
+	}
+	if _, err := d.Delete([]byte(key(1))); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Delete after abort = %v, want ErrClosed", err)
+	}
+	if err := d.Close(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Close after abort = %v, want ErrClosed", err)
+	}
+
+	// Both files were released, and reopening rebuilds everything from the WAL,
+	// including the write whose Put returned an error (its entry was logged).
+	// The unlogged cached change was discarded.
 	d = openDB(t, dir)
 	defer mustClose(t, d)
-	wantValue(t, d, "flushed", "1")
-	wantValue(t, d, "logged", "1")
+	wantValue(t, d, key(0), value(0))
+	wantValue(t, d, key(299), "logged-then-failed")
+	for i := 1; i < 299; i++ {
+		wantValue(t, d, key(i), value(i))
+	}
 }
 
 func TestOperationsAfterClose(t *testing.T) {
