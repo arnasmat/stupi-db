@@ -116,6 +116,10 @@ func Open(path string) (*BpTree, error) {
 	return tree, nil
 }
 
+func (tree *BpTree) Abort() error {
+	return tree.file.Close()
+}
+
 func (tree *BpTree) Close() error {
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		return err
@@ -242,18 +246,23 @@ var ErrKeyTooLong = fmt.Errorf("key can not exceed %d", maxKeySize)
 // todo: blet galimai cia nera very safe? nes jis ideda value i leaf node, bet jei failina kiti dalykai ir pacios operacijos susiknisa tai realiia nepataiso to value :// ffs
 // sugalvot koki geresni modeli sitam ig.. arba bbd kzn
 
-func (t *BpTree) Put(key, value []byte) error {
+func (t *BpTree) ValidatePut(key, value []byte) error {
 	if len(key) > maxKeySize {
 		return ErrKeyTooLong
 	}
-
 	entrySize := slotSize + leafCellMetadataSize +
 		int64(len(key)) + int64(len(value))
 	maxEntrySize := int64((t.blockSize - leafNodeHeaderSize) / 4)
 	if entrySize > maxEntrySize {
 		return fmt.Errorf("key and value len combined can not exceed %d", maxEntrySize)
 	}
+	return nil
+}
 
+func (t *BpTree) Put(key, value []byte) error {
+	if err := t.ValidatePut(key, value); err != nil {
+		return err
+	}
 	leafId, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return err
