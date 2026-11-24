@@ -17,8 +17,10 @@ const (
 	walFileName  = "wal.db"
 )
 
-var ErrClosed = errors.New("db: closed")
-var ErrAborted = errors.New("db: aborted after failure, reopen the database")
+var (
+	ErrClosed  = errors.New("db: closed")
+	ErrAborted = errors.New("db: aborted after failure, reopen the database")
+)
 
 type DB struct {
 	mu        sync.Mutex
@@ -27,23 +29,23 @@ type DB struct {
 	nextIndex uint64
 }
 
-func (d *DB) apply(e wal.Entry) error {
+func (db *DB) apply(e wal.Entry) error {
 	switch e.Type {
 	case wal.EntryPut:
-		return d.tree.Put(e.Key, e.Value)
+		return db.tree.Put(e.Key, e.Value)
 	case wal.EntryDelete:
-		return d.tree.Delete(e.Key)
+		return db.tree.Delete(e.Key)
 	default:
 		return fmt.Errorf("db: unknown entry type %d at index %d", e.Type, e.Index)
 	}
 }
 
-func (d *DB) replay(entries []wal.Entry, appliedIndex uint64) error {
+func (db *DB) replay(entries []wal.Entry, appliedIndex uint64) error {
 	for _, e := range entries {
 		if e.Index <= appliedIndex {
 			continue
 		}
-		err := d.apply(e)
+		err := db.apply(e)
 		if err != nil {
 			return fmt.Errorf("db: replay index %d: %w", e.Index, err)
 		}
@@ -96,95 +98,94 @@ func openWithTree(dir string, tree *bplustree.BpTree) (*DB, error) {
 	}()
 
 	walPath := filepath.Join(dir, walFileName)
-	var entries []wal.Entry
 	w, entries, err := wal.Open(walPath)
 
 	if err != nil {
 		return nil, fmt.Errorf("db: open wal: %w", err)
 	}
 
-	d := &DB{wal: w, tree: tree, nextIndex: 1}
-	if err := d.replay(entries, 0); err != nil {
+	db := &DB{wal: w, tree: tree, nextIndex: 1}
+	if err := db.replay(entries, 0); err != nil {
 		return nil, err
 	}
 	if len(entries) > 0 {
-		d.nextIndex = entries[len(entries)-1].Index + 1
+		db.nextIndex = entries[len(entries)-1].Index + 1
 	}
 
 	ok = true
-	return d, nil
+	return db, nil
 }
 
-func (d *DB) Get(key []byte) ([]byte, bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.tree == nil {
+func (db *DB) Get(key []byte) ([]byte, bool, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
 		return nil, false, ErrClosed
 	}
-	return d.tree.Get(key)
+	return db.tree.Get(key)
 }
 
-func (d *DB) Put(key []byte, value []byte) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.tree == nil {
+func (db *DB) Put(key []byte, value []byte) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
 		return ErrClosed
 	}
-	if err := d.tree.ValidatePut(key, value); err != nil {
+	if err := db.tree.ValidatePut(key, value); err != nil {
 		return err
 	}
-	e := wal.Entry{Index: d.nextIndex, Type: wal.EntryPut, Key: key, Value: value}
-	if err := d.wal.Append(e); err != nil {
+	e := wal.Entry{Index: db.nextIndex, Type: wal.EntryPut, Key: key, Value: value}
+	if err := db.wal.Append(e); err != nil {
 		return fmt.Errorf("db: put: %w", err)
 	}
-	d.nextIndex++
-	if err := d.apply(e); err != nil {
-		return d.abort(err)
+	db.nextIndex++
+	if err := db.apply(e); err != nil {
+		return db.abort(err)
 	}
 
 	return nil
 }
 
-func (d *DB) Delete(key []byte) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.tree == nil {
+func (db *DB) Delete(key []byte) (bool, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
 		return false, ErrClosed
 	}
-	_, found, err := d.tree.Get(key)
+	_, found, err := db.tree.Get(key)
 	if err != nil {
 		return false, err
 	}
 	if !found {
 		return false, nil
 	}
-	e := wal.Entry{Index: d.nextIndex, Type: wal.EntryDelete, Key: key, Value: nil}
-	if err := d.wal.Append(e); err != nil {
+	e := wal.Entry{Index: db.nextIndex, Type: wal.EntryDelete, Key: key, Value: nil}
+	if err := db.wal.Append(e); err != nil {
 		return false, fmt.Errorf("db: delete: %w", err)
 	}
-	d.nextIndex++
-	if err := d.apply(e); err != nil {
-		return false, d.abort(err)
+	db.nextIndex++
+	if err := db.apply(e); err != nil {
+		return false, db.abort(err)
 	}
 
 	return true, nil
 }
 
-func (d *DB) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.tree == nil {
+func (db *DB) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
 		return ErrClosed
 	}
-	treeErr := d.tree.Close()
-	walErr := d.wal.Close()
-	d.tree, d.wal = nil, nil
+	treeErr := db.tree.Close()
+	walErr := db.wal.Close()
+	db.tree, db.wal = nil, nil
 	return errors.Join(treeErr, walErr)
 }
 
-func (d *DB) abort(cause error) error {
-	_ = d.tree.Abort()
-	_ = d.wal.Close()
-	d.tree, d.wal = nil, nil
+func (db *DB) abort(cause error) error {
+	_ = db.tree.Abort()
+	_ = db.wal.Close()
+	db.tree, db.wal = nil, nil
 	return fmt.Errorf("%w: %w", ErrAborted, cause)
 }
