@@ -12,40 +12,38 @@ import (
 )
 
 // todo - maybe it'd be cleaner to move most of the logic to some config helper file or smt? idk
-// Settings:
-// pagesize
-// upsert = bool
+// todo: config file locationa cj turetu managint db, ne jis pats save? kzn
 const configFileName = "stupi.conf"
-
-type confFile os.File
 
 type setHandler func(value string) error
 type getHandler func() (string, error)
 
-type setting struct {
+type Setting struct {
 	name          string
 	defaultValue  string
 	documentation string
-	get           getHandler
-	set           setHandler
+	Get           getHandler
+	Set           setHandler
 }
 
-func settings() map[string]setting {
-	all := []setting{
+func Settings() map[string]Setting {
+	all := []Setting{
 		pageSizeSetting(),
 	}
 
-	registry := make(map[string]setting)
+	registry := make(map[string]Setting)
 	for _, c := range all {
 		registry[c.name] = c
 	}
 	return registry
 }
 
+// todo: CIA PVZ, PAGESIZE NEREIKTU KEIST KOL DB RUNNINA NES TAI BREAKINS THINGS, SITO PVZ NENAUDOT GERIAU.
+// ARBA REIK DUOMABZE KURIANT SITA SETTINGA NUSTATYT? SOMETHING IDK
 const pageSize = "PAGESIZE"
 
-func pageSizeSetting() setting {
-	return setting{name: pageSize, defaultValue: "4096", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n", get: getPageSize, set: setPageSize}
+func pageSizeSetting() Setting {
+	return Setting{name: pageSize, defaultValue: "4096", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Get: getPageSize, Set: setPageSize}
 }
 
 func getPageSize() (string, error) {
@@ -58,8 +56,12 @@ func setPageSize(value string) error {
 		return err
 	}
 
+	if valNum < 2048 {
+		return fmt.Errorf("value less than minimum 2048")
+	}
+
 	logValue := math.Log2(valNum)
-	if math.Pow(2, valNum) != logValue {
+	if math.Pow(2, logValue) != valNum {
 		// todo: cia gal ne nil err o custom errora padaryt? kzn apgalvot
 		return fmt.Errorf("not power of 2")
 	}
@@ -69,7 +71,7 @@ func setPageSize(value string) error {
 
 var ErrSettingNotFound = errors.New("not found in file")
 
-func (s setting) getSettingOrDefault() (string, error) {
+func (s Setting) getSettingOrDefault() (string, error) {
 	setting, err := getSetting(s.name)
 	if errors.Is(err, ErrSettingNotFound) {
 		return s.defaultValue, nil
@@ -83,7 +85,7 @@ func (s setting) getSettingOrDefault() (string, error) {
 func getSetting(name string) (string, error) {
 	line, err := findSettingInConfFile(name)
 	if err != nil {
-		return "", nil
+		return "", err
 	}
 
 	value := strings.Split(line, "=")[1]
@@ -93,7 +95,7 @@ func getSetting(name string) (string, error) {
 func setSetting(name string, value string) error {
 	line, err := findSettingInConfFile(name)
 	if errors.Is(err, ErrSettingNotFound) {
-		addNewSetting(name, value)
+		return addNewSetting(name, value)
 	}
 	if err != nil {
 		return err
@@ -104,12 +106,14 @@ func setSetting(name string, value string) error {
 }
 
 func findSettingInConfFile(name string) (string, error) {
-	f, err := os.Open(configFileName)
+	f, err := os.OpenFile(configFileName, os.O_RDONLY|os.O_CREATE, 0o644)
 	defer f.Close()
 
 	if err != nil {
 		return "", err
 	}
+
+	// todo - cia cj galima ne su openfile ir scanner o su readfile
 
 	scanner := bufio.NewScanner(f)
 
@@ -127,7 +131,7 @@ func findSettingInConfFile(name string) (string, error) {
 
 func addNewSetting(name string, value string) error {
 	// todo: idk ar siti perms right
-	f, err := os.OpenFile(configFileName, os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(configFileName, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
 	defer f.Close()
 
 	if err != nil {
@@ -146,7 +150,7 @@ func changeLine(oldValue string, newValue string) error {
 		return err
 	}
 
-	updated := bytes.ReplaceAll(data, []byte("old"), []byte("new"))
+	updated := bytes.ReplaceAll(data, []byte(oldValue), []byte(newValue))
 
 	info, err := os.Stat(configFileName)
 	if err != nil {

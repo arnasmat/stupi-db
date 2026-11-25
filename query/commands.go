@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
+	"github.com/arnasmat/stupi-db/config"
 	"github.com/arnasmat/stupi-db/db"
 )
 
@@ -28,6 +29,8 @@ func commands() map[string]command {
 		traverseCommand(),
 		continueCommand(),
 		helpCommand(),
+		confSetCommand(),
+		confGetCommand(),
 	}
 
 	registry := make(map[string]command)
@@ -48,6 +51,35 @@ func queryHelp(_ *db.DB, _ []string) (string, error) {
 	}
 	slices.Sort(documentation)
 	return strings.Join(documentation, "\n"), nil
+}
+
+func confGetCommand() command {
+	return command{name: "CONFGET", argsCount: 1, documentation: "CONFGET <setting>", query: queryConfGet}
+}
+
+func queryConfGet(database *db.DB, args []string) (string, error) {
+	name := args[0]
+
+	setting, found := config.Settings()[name]
+	if !found {
+		return "NOT FOUND", nil
+	}
+	return setting.Get()
+}
+
+func confSetCommand() command {
+	return command{name: "CONFSET", argsCount: 2, documentation: "CONFSET <setting> <value>", query: queryConfSet}
+}
+
+func queryConfSet(database *db.DB, args []string) (string, error) {
+	name := args[0]
+	value := args[1]
+
+	setting, found := config.Settings()[name]
+	if !found {
+		return "NOT FOUND", nil
+	}
+	return "", setting.Set(value)
 }
 
 func getCommand() command {
