@@ -12,6 +12,7 @@ type AppendEntriesRequest struct {
 }
 
 type AppendEntriesResponse struct {
-	Term    uint64
-	Success bool
+	Term      uint64
+	Success   bool
+	LastIndex uint64
 }

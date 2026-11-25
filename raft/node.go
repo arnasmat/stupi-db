@@ -3,6 +3,7 @@ package raft
 import (
 	"bytes"
 	"errors"
+	"slices"
 
 	"github.com/arnasmat/stupi-db/wal"
 )
@@ -18,7 +19,12 @@ type Node struct {
 	currentTerm uint64
 	log         []wal.Entry
 	commitIndex uint64
-	peers       []*Node
+
+	peerIDs   []int
+	transport Transport
+
+	nextIndex  map[int]uint64
+	matchIndex map[int]uint64
 }
 
 type role int
@@ -29,104 +35,197 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int) *Node {
-	return &Node{id: id, role: follower}
+func NewNode(id int, peerIDs []int, transport Transport) *Node {
+	return &Node{
+		id:         id,
+		role:       follower,
+		peerIDs:    slices.Clone(peerIDs),
+		transport:  transport,
+		nextIndex:  make(map[int]uint64),
+		matchIndex: make(map[int]uint64),
+	}
+}
+
+func (node *Node) BecomeLeader() {
+	node.role = leader
+	for _, peerID := range node.peerIDs {
+		node.nextIndex[peerID] = node.lastIndex() + 1
+		node.matchIndex[peerID] = 0
+	}
 }
 
 func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesResponse {
-	if req.Term < node.currentTerm {
-		return AppendEntriesResponse{Term: node.currentTerm, Success: false}
+	if node.isFromOutdatedLeader(req.Term) {
+		return node.reply(false)
+	}
+	node.adoptNewerTerm(req.Term)
+
+	if !node.hasEntry(req.PrevLogIndex, req.PrevLogTerm) {
+		return node.reply(false)
 	}
 
-	if req.Term > node.currentTerm {
-		node.currentTerm = req.Term
-		node.role = follower
-	}
-
-	term, ok := node.termAt(req.PrevLogIndex)
-	if !ok || term != req.PrevLogTerm {
-		return AppendEntriesResponse{Term: node.currentTerm, Success: false}
-	}
-
-	for i, entry := range req.Entries {
-		existingTerm, exists := node.termAt(entry.Index)
-		if exists && existingTerm == entry.Term {
-			continue
-		}
-		if exists {
-			node.log = node.log[:entry.Index-1]
-		}
-		node.log = append(node.log, req.Entries[i:]...)
-		break
-	}
-
-	if req.LeaderCommit > node.commitIndex {
-		lastNewIndex := req.PrevLogIndex + uint64(len(req.Entries))
-		node.commitIndex = min(req.LeaderCommit, lastNewIndex)
-	}
-
-	return AppendEntriesResponse{Term: node.currentTerm, Success: true}
+	node.mergeEntries(req.Entries)
+	node.updateCommitIndex(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
+	return node.reply(true)
 }
 
-func (n *Node) Propose(t wal.EntryType, key, value []byte) error {
-	if n.role != leader {
+func (node *Node) isFromOutdatedLeader(term uint64) bool {
+	return term < node.currentTerm
+}
+
+func (node *Node) adoptNewerTerm(term uint64) bool {
+	if term <= node.currentTerm {
+		return false
+	}
+	node.currentTerm = term
+	node.role = follower
+	return true
+}
+
+func (node *Node) hasEntry(index, term uint64) bool {
+	existingTerm, ok := node.termAt(index)
+	return ok && existingTerm == term
+}
+
+func (node *Node) mergeEntries(entries []wal.Entry) {
+	for i, entry := range entries {
+		if node.hasEntry(entry.Index, entry.Term) {
+			continue
+		}
+		if entry.Index <= node.lastIndex() {
+			node.log = node.log[:entry.Index-1]
+		}
+		node.log = append(node.log, entries[i:]...)
+		return
+	}
+}
+
+func (node *Node) updateCommitIndex(leaderCommit, lastNewIndex uint64) {
+	node.commitIndex = max(node.commitIndex, min(leaderCommit, lastNewIndex))
+}
+
+func (node *Node) reply(success bool) AppendEntriesResponse {
+	return AppendEntriesResponse{Term: node.currentTerm, Success: success, LastIndex: node.lastIndex()}
+}
+
+func (node *Node) Propose(t wal.EntryType, key, value []byte) error {
+	if node.role != leader {
 		return ErrNotLeader
 	}
 
-	prevIndex, prevTerm := n.lastIndex(), n.lastTerm()
 	entry := wal.Entry{
-		Index: prevIndex + 1,
-		Term:  n.currentTerm,
+		Index: node.lastIndex() + 1,
+		Term:  node.currentTerm,
 		Type:  t,
 		Key:   bytes.Clone(key),
 		Value: bytes.Clone(value),
 	}
-	n.log = append(n.log, entry)
+	node.log = append(node.log, entry)
 
-	req := AppendEntriesRequest{
-		Term:         n.currentTerm,
-		LeaderID:     n.id,
-		PrevLogIndex: prevIndex,
-		PrevLogTerm:  prevTerm,
-		Entries:      []wal.Entry{entry},
-		LeaderCommit: n.commitIndex,
+	node.broadcast()
+
+	if node.role != leader {
+		return ErrNotLeader
 	}
-
-	acks := 1
-	for _, peer := range n.peers {
-		if peer.HandleAppendEntries(req).Success {
-			acks++
-		}
-	}
-
-	clusterSize := len(n.peers) + 1
-	if acks <= clusterSize/2 {
+	if node.commitIndex < entry.Index {
 		return ErrNoMajority
 	}
-	n.commitIndex = entry.Index
 	return nil
 }
 
-func (n *Node) lastIndex() uint64 {
-	if len(n.log) == 0 {
-		return 0
+func (node *Node) broadcast() {
+	for _, peerID := range node.peerIDs {
+		node.replicateTo(peerID)
 	}
-	return n.log[len(n.log)-1].Index
+	node.advanceCommit()
 }
 
-func (n *Node) lastTerm() uint64 {
-	if len(n.log) == 0 {
-		return 0
+func (node *Node) replicateTo(peerID int) {
+	for node.role == leader {
+		req := node.requestFor(peerID)
+
+		resp, err := node.transport.AppendEntries(peerID, req)
+		if err != nil {
+			return
+		}
+		if node.adoptNewerTerm(resp.Term) {
+			return
+		}
+		if resp.Success {
+			node.recordMatch(peerID, req.PrevLogIndex+uint64(len(req.Entries)))
+			return
+		}
+		if !node.stepBack(peerID, resp.LastIndex) {
+			return
+		}
 	}
-	return n.log[len(n.log)-1].Term
 }
 
-func (n *Node) termAt(index uint64) (uint64, bool) {
+func (node *Node) requestFor(peerID int) AppendEntriesRequest {
+	prevIndex := node.nextIndex[peerID] - 1
+	prevTerm, _ := node.termAt(prevIndex)
+	return AppendEntriesRequest{
+		Term:         node.currentTerm,
+		LeaderID:     node.id,
+		PrevLogIndex: prevIndex,
+		PrevLogTerm:  prevTerm,
+		Entries:      slices.Clone(node.log[prevIndex:]),
+		LeaderCommit: node.commitIndex,
+	}
+}
+
+func (node *Node) recordMatch(peerID int, index uint64) {
+	node.matchIndex[peerID] = index
+	node.nextIndex[peerID] = index + 1
+}
+
+func (node *Node) stepBack(peerID int, peerLastIndex uint64) bool {
+	next := node.nextIndex[peerID]
+	if next == 1 {
+		return false
+	}
+	node.nextIndex[peerID] = max(1, min(next-1, peerLastIndex+1))
+	return true
+}
+
+func (node *Node) advanceCommit() {
+	for index := node.lastIndex(); index > node.commitIndex; index-- {
+		if term, _ := node.termAt(index); term != node.currentTerm {
+			return
+		}
+		if node.isOnMajority(index) {
+			node.commitIndex = index
+			return
+		}
+	}
+}
+
+func (node *Node) isOnMajority(index uint64) bool {
+	count := 1
+	for _, peerID := range node.peerIDs {
+		if node.matchIndex[peerID] >= index {
+			count++
+		}
+	}
+	clusterSize := len(node.peerIDs) + 1
+	return count > clusterSize/2
+}
+
+// ---------- Log helpers ----------
+
+func (node *Node) lastIndex() uint64 {
+	if len(node.log) == 0 {
+		return 0
+	}
+	return node.log[len(node.log)-1].Index
+}
+
+func (node *Node) termAt(index uint64) (uint64, bool) {
 	if index == 0 {
 		return 0, true
 	}
-	if index > n.lastIndex() {
+	if index > node.lastIndex() {
 		return 0, false
 	}
-	return n.log[index-1].Term, true
+	return node.log[index-1].Term, true
 }
