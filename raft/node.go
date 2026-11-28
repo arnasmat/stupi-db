@@ -75,7 +75,7 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 	}
 
 	node.mergeEntries(req.Entries)
-	node.updateCommitIndex(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
+	node.followLeaderCommit(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
 
 	_ = node.applyCommitted()
 	return node.reply(true)
@@ -112,7 +112,7 @@ func (node *Node) mergeEntries(entries []wal.Entry) {
 	}
 }
 
-func (node *Node) updateCommitIndex(leaderCommit, lastNewIndex uint64) {
+func (node *Node) followLeaderCommit(leaderCommit, lastNewIndex uint64) {
 	node.commitIndex = max(node.commitIndex, min(leaderCommit, lastNewIndex))
 }
 
@@ -120,7 +120,7 @@ func (node *Node) reply(success bool) AppendEntriesResponse {
 	return AppendEntriesResponse{Term: node.currentTerm, Success: success, LastIndex: node.lastIndex()}
 }
 
-func (node *Node) Propose(t wal.EntryType, key, value []byte) (existed bool, err error) {
+func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed bool, err error) {
 	if node.role != leader {
 		return false, ErrNotLeader
 	}
@@ -128,13 +128,13 @@ func (node *Node) Propose(t wal.EntryType, key, value []byte) (existed bool, err
 	entry := wal.Entry{
 		Index: node.lastIndex() + 1,
 		Term:  node.currentTerm,
-		Type:  t,
+		Type:  entryType,
 		Key:   bytes.Clone(key),
 		Value: bytes.Clone(value),
 	}
 	node.log = append(node.log, entry)
 
-	if err := node.broadcast(); err != nil {
+	if err := node.replicateAndCommit(); err != nil {
 		return false, err
 	}
 
@@ -147,11 +147,11 @@ func (node *Node) Propose(t wal.EntryType, key, value []byte) (existed bool, err
 	return node.lastApplyExisted, nil
 }
 
-func (node *Node) broadcast() error {
+func (node *Node) replicateAndCommit() error {
 	for _, peerID := range node.peerIDs {
 		node.replicateTo(peerID)
 	}
-	node.advanceCommit()
+	node.commitFromMajority()
 	return node.applyCommitted()
 }
 
@@ -170,7 +170,7 @@ func (node *Node) replicateTo(peerID int) {
 			node.recordMatch(peerID, req.PrevLogIndex+uint64(len(req.Entries)))
 			return
 		}
-		if !node.stepBack(peerID, resp.LastIndex) {
+		if !node.moveNextIndexBack(peerID, resp.LastIndex) {
 			return
 		}
 	}
@@ -194,7 +194,7 @@ func (node *Node) recordMatch(peerID int, index uint64) {
 	node.nextIndex[peerID] = index + 1
 }
 
-func (node *Node) stepBack(peerID int, peerLastIndex uint64) bool {
+func (node *Node) moveNextIndexBack(peerID int, peerLastIndex uint64) bool {
 	next := node.nextIndex[peerID]
 	if next == 1 {
 		return false
@@ -203,7 +203,7 @@ func (node *Node) stepBack(peerID int, peerLastIndex uint64) bool {
 	return true
 }
 
-func (node *Node) advanceCommit() {
+func (node *Node) commitFromMajority() {
 	for index := node.lastIndex(); index > node.commitIndex; index-- {
 		if term, _ := node.termAt(index); term != node.currentTerm {
 			return
