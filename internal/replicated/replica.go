@@ -31,16 +31,10 @@ func (replica *Replica) Get(key []byte) ([]byte, bool, error) {
 }
 
 func (replica *Replica) Put(key, value []byte) error {
-	return replica.node.Propose(wal.EntryPut, key, value)
+	_, err := replica.node.Propose(wal.EntryPut, key, value)
+	return err
 }
 
 func (replica *Replica) Delete(key []byte) (bool, error) {
-	_, found, err := replica.local.Get(key)
-	if err != nil || !found {
-		return false, err
-	}
-	if err := replica.node.Propose(wal.EntryDelete, key, nil); err != nil {
-		return false, err
-	}
-	return true, nil
+	return replica.node.Propose(wal.EntryDelete, key, nil)
 }

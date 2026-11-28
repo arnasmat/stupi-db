@@ -38,14 +38,14 @@ func (s *Store) Delete(key []byte) (bool, error) {
 	return true, nil
 }
 
-func (s *Store) Apply(entry wal.Entry) error {
+func (s *Store) Apply(entry wal.Entry) (bool, error) {
 	switch entry.Type {
 	case wal.EntryPut:
-		return s.Put(entry.Key, entry.Value)
+		_, existed := s.data[string(entry.Key)]
+		return existed, s.Put(entry.Key, entry.Value)
 	case wal.EntryDelete:
-		_, err := s.Delete(entry.Key)
-		return err
+		return s.Delete(entry.Key)
 	default:
-		return fmt.Errorf("memstore: unknown entry type %d", entry.Type)
+		return false, fmt.Errorf("memstore: unknown entry type %d", entry.Type)
 	}
 }

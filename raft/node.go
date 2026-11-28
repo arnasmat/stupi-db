@@ -15,7 +15,7 @@ var (
 )
 
 type StateMachine interface {
-	Apply(entry wal.Entry) error
+	Apply(entry wal.Entry) (existed bool, err error)
 }
 
 type Node struct {
@@ -25,6 +25,8 @@ type Node struct {
 	log         []wal.Entry
 	commitIndex uint64
 	lastApplied uint64
+
+	lastApplyExisted bool
 
 	peerIDs      []int
 	transport    Transport
@@ -118,9 +120,9 @@ func (node *Node) reply(success bool) AppendEntriesResponse {
 	return AppendEntriesResponse{Term: node.currentTerm, Success: success, LastIndex: node.lastIndex()}
 }
 
-func (node *Node) Propose(t wal.EntryType, key, value []byte) error {
+func (node *Node) Propose(t wal.EntryType, key, value []byte) (existed bool, err error) {
 	if node.role != leader {
-		return ErrNotLeader
+		return false, ErrNotLeader
 	}
 
 	entry := wal.Entry{
@@ -133,16 +135,16 @@ func (node *Node) Propose(t wal.EntryType, key, value []byte) error {
 	node.log = append(node.log, entry)
 
 	if err := node.broadcast(); err != nil {
-		return err
+		return false, err
 	}
 
 	if node.role != leader {
-		return ErrNotLeader
+		return false, ErrNotLeader
 	}
 	if node.commitIndex < entry.Index {
-		return ErrNoMajority
+		return false, ErrNoMajority
 	}
-	return nil
+	return node.lastApplyExisted, nil
 }
 
 func (node *Node) broadcast() error {
@@ -227,9 +229,11 @@ func (node *Node) isOnMajority(index uint64) bool {
 func (node *Node) applyCommitted() error {
 	for node.lastApplied < node.commitIndex {
 		entry := node.log[node.lastApplied]
-		if err := node.stateMachine.Apply(entry); err != nil {
+		existed, err := node.stateMachine.Apply(entry)
+		if err != nil {
 			return fmt.Errorf("raft: apply entry %d: %w", entry.Index, err)
 		}
+		node.lastApplyExisted = existed
 		node.lastApplied++
 	}
 	return nil
