@@ -2,7 +2,12 @@
 // In later iterations Bplustree will implement the storage.
 package memstore
 
-import "bytes"
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/arnasmat/stupi-db/wal"
+)
 
 type Store struct {
 	data map[string][]byte
@@ -31,4 +36,16 @@ func (s *Store) Delete(key []byte) (bool, error) {
 	}
 	delete(s.data, string(key))
 	return true, nil
+}
+
+func (s *Store) Apply(entry wal.Entry) error {
+	switch entry.Type {
+	case wal.EntryPut:
+		return s.Put(entry.Key, entry.Value)
+	case wal.EntryDelete:
+		_, err := s.Delete(entry.Key)
+		return err
+	default:
+		return fmt.Errorf("memstore: unknown entry type %d", entry.Type)
+	}
 }

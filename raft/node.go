@@ -3,6 +3,7 @@ package raft
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/arnasmat/stupi-db/wal"
@@ -13,15 +14,21 @@ var (
 	ErrNoMajority = errors.New("raft: entry not replicated to a majority")
 )
 
+type StateMachine interface {
+	Apply(entry wal.Entry) error
+}
+
 type Node struct {
 	id          int
 	role        role
 	currentTerm uint64
 	log         []wal.Entry
 	commitIndex uint64
+	lastApplied uint64
 
-	peerIDs   []int
-	transport Transport
+	peerIDs      []int
+	transport    Transport
+	stateMachine StateMachine
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
@@ -35,14 +42,15 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int, peerIDs []int, transport Transport) *Node {
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine) *Node {
 	return &Node{
-		id:         id,
-		role:       follower,
-		peerIDs:    slices.Clone(peerIDs),
-		transport:  transport,
-		nextIndex:  make(map[int]uint64),
-		matchIndex: make(map[int]uint64),
+		id:           id,
+		role:         follower,
+		peerIDs:      slices.Clone(peerIDs),
+		transport:    transport,
+		stateMachine: stateMachine,
+		nextIndex:    make(map[int]uint64),
+		matchIndex:   make(map[int]uint64),
 	}
 }
 
@@ -66,6 +74,8 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 
 	node.mergeEntries(req.Entries)
 	node.updateCommitIndex(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
+
+	_ = node.applyCommitted()
 	return node.reply(true)
 }
 
@@ -122,7 +132,9 @@ func (node *Node) Propose(t wal.EntryType, key, value []byte) error {
 	}
 	node.log = append(node.log, entry)
 
-	node.broadcast()
+	if err := node.broadcast(); err != nil {
+		return err
+	}
 
 	if node.role != leader {
 		return ErrNotLeader
@@ -133,11 +145,12 @@ func (node *Node) Propose(t wal.EntryType, key, value []byte) error {
 	return nil
 }
 
-func (node *Node) broadcast() {
+func (node *Node) broadcast() error {
 	for _, peerID := range node.peerIDs {
 		node.replicateTo(peerID)
 	}
 	node.advanceCommit()
+	return node.applyCommitted()
 }
 
 func (node *Node) replicateTo(peerID int) {
@@ -211,7 +224,16 @@ func (node *Node) isOnMajority(index uint64) bool {
 	return count > clusterSize/2
 }
 
-// ---------- Log helpers ----------
+func (node *Node) applyCommitted() error {
+	for node.lastApplied < node.commitIndex {
+		entry := node.log[node.lastApplied]
+		if err := node.stateMachine.Apply(entry); err != nil {
+			return fmt.Errorf("raft: apply entry %d: %w", entry.Index, err)
+		}
+		node.lastApplied++
+	}
+	return nil
+}
 
 func (node *Node) lastIndex() uint64 {
 	if len(node.log) == 0 {
