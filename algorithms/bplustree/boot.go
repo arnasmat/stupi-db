@@ -1,12 +1,9 @@
 package bplustree
 
 import (
-	"bufio"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
-	"math"
 	"os"
 )
 
@@ -16,7 +13,7 @@ const (
 	version        = 1
 )
 
-const bootFormat = "%s\n%d\n%d\n%d\n%d\n%d\n%d\n"
+const bootHeaderSize = len(bootPrefix) + 1 + 4 + 8 + 8 + 4 + 8
 
 type bootHeader struct {
 	blockSize uint32
@@ -57,57 +54,38 @@ var (
 )
 
 func readBoot(treeFilePath string) (bootHeader, freeList, error) {
-	file, err := os.Open(treeFilePath + bootFileSuffix)
+	content, err := os.ReadFile(treeFilePath + bootFileSuffix)
 	if err != nil {
 		return bootHeader{}, nil, err
 	}
-
-	defer file.Close()
-
-	reader := bufio.NewReader(file)
-	var prefix string
-	var fileVersion int
-	var blockSize int64
-	var level uint32
-	var root pageId
-	var pageCount uint64
-	var freeCount int64
-
-	_, err = fmt.Fscanf(reader, bootFormat,
-		&prefix, &fileVersion, &blockSize, &root, &pageCount, &level, &freeCount)
-	if err != nil {
-		return bootHeader{}, nil, err
-	}
-	if prefix != bootPrefix {
+	if len(content) < bootHeaderSize || string(content[:len(bootPrefix)]) != bootPrefix {
 		return bootHeader{}, nil, ErrNotStupiFile
 	}
-	if fileVersion != version {
+	content = content[len(bootPrefix):]
+	if content[0] != version {
 		return bootHeader{}, nil, ErrInvalidVersion
 	}
-	if blockSize < leafNodeHeaderSize || blockSize > math.MaxUint32 {
+	content = content[1:]
+
+	header := bootHeader{
+		blockSize: binary.LittleEndian.Uint32(content[0:4]),
+		root:      pageId(binary.LittleEndian.Uint64(content[4:12])),
+		pageCount: binary.LittleEndian.Uint64(content[12:20]),
+		level:     binary.LittleEndian.Uint32(content[20:24]),
+	}
+	freeCount := binary.LittleEndian.Uint64(content[24:32])
+	freeIds := content[32:]
+
+	if header.blockSize < leafNodeHeaderSize {
 		return bootHeader{}, nil, ErrInvalidBlockSize
 	}
-
-	if freeCount < 0 {
+	if len(freeIds)%8 != 0 || freeCount != uint64(len(freeIds)/8) {
 		return bootHeader{}, nil, ErrInvalidFreeCount
 	}
 
 	freeList := make(freeList, 0, freeCount)
-	var id pageId
-
-	for i := int64(0); i < freeCount; i++ {
-		_, err = fmt.Fscanf(reader, "%d\n", &id)
-		if err != nil {
-			return bootHeader{}, nil, err
-		}
-		freeList = append(freeList, id)
-	}
-
-	header := bootHeader{
-		blockSize: uint32(blockSize),
-		root:      root,
-		pageCount: pageCount,
-		level:     level,
+	for i := 0; i < len(freeIds); i += 8 {
+		freeList = append(freeList, pageId(binary.LittleEndian.Uint64(freeIds[i:])))
 	}
 	return header, freeList, nil
 }
