@@ -261,14 +261,12 @@ func (op *treeOperation) applyOperationToTree() error {
 		}
 		pages[id] = page
 	}
-	for id, page := range pages {
-		if err := op.tree.pager.storeBlock(id, page); err != nil {
-			return err
-		}
+	if err := op.tree.pager.storeBlocksAtomically(pages); err != nil {
+		return err
 	}
 
 	for _, id := range op.freedPageIds {
-		delete(op.tree.pager.blocks, id)
+		op.tree.pager.discardBlock(id)
 	}
 	op.tree.root = op.root
 	op.tree.level = op.level
