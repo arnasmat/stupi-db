@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 
 	"github.com/arnasmat/stupi-db/wal"
 )
 
 var (
-	ErrNotLeader  = errors.New("raft: not the leader")
-	ErrNoMajority = errors.New("raft: not replicated to a majority yet, the write may still happen (safe to retry)")
+	ErrNotLeader              = errors.New("raft: not the leader")
+	ErrNotConfirmedByMajority = errors.New("raft: write not confirmed by a majority, nodes unreachable or too slow; it could be applied if they catch up, or dropped if leadership changes first (safe to retry)")
 )
 
 type StateMachine interface {
@@ -77,7 +78,9 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 	node.mergeEntries(req.Entries)
 	node.followLeaderCommit(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
 
-	_ = node.applyCommitted()
+	if err := node.applyCommitted(); err != nil {
+		log.Printf("raft: node %d: %v (will retry on next message)", node.id, err)
+	}
 	return node.reply(true)
 }
 
@@ -142,7 +145,7 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 		return false, ErrNotLeader
 	}
 	if node.commitIndex < entry.Index {
-		return false, ErrNoMajority
+		return false, ErrNotConfirmedByMajority
 	}
 	return node.lastApplyExisted, nil
 }

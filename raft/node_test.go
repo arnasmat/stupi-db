@@ -173,8 +173,8 @@ func TestProposeWithoutMajorityCommitsLater(t *testing.T) {
 
 	_, err := leader.Propose(wal.EntryPut, []byte("a"), []byte("1"))
 
-	if !errors.Is(err, ErrNoMajority) {
-		t.Fatalf("err = %v, want ErrNoMajority", err)
+	if !errors.Is(err, ErrNotConfirmedByMajority) {
+		t.Fatalf("err = %v, want ErrNotConfirmedByMajority", err)
 	}
 	if leader.commitIndex != 0 {
 		t.Fatalf("commitIndex = %d, want 0", leader.commitIndex)
@@ -505,8 +505,8 @@ func TestProposeReturnsExistedOfItsOwnEntry(t *testing.T) {
 
 	cluster.transport.Disconnect(2)
 	cluster.transport.Disconnect(3)
-	if _, err := leader.Propose(wal.EntryDelete, []byte("a"), nil); !errors.Is(err, ErrNoMajority) {
-		t.Fatalf("err = %v, want ErrNoMajority", err)
+	if _, err := leader.Propose(wal.EntryDelete, []byte("a"), nil); !errors.Is(err, ErrNotConfirmedByMajority) {
+		t.Fatalf("err = %v, want ErrNotConfirmedByMajority", err)
 	}
 	cluster.transport.Reconnect(2)
 
