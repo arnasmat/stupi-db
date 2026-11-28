@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrNotLeader  = errors.New("raft: not the leader")
-	ErrNoMajority = errors.New("raft: entry not replicated to a majority")
+	ErrNoMajority = errors.New("raft: not replicated to a majority yet, the write may still happen (safe to retry)")
 )
 
 type StateMachine interface {
