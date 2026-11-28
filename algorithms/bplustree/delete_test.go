@@ -251,7 +251,7 @@ func TestDeleteBorrowReadErrorPreservesLeaf(t *testing.T) {
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		t.Fatal(err)
 	}
-	delete(tree.pager.blocks, 0)
+	tree.pager.discardBlock(0)
 	if err := tree.file.Close(); err != nil {
 		t.Fatal(err)
 	}
