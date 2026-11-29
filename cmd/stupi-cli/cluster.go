@@ -27,16 +27,28 @@ func openNodeDatabases(directory string, open func(nodeDirectory string) (*db.DB
 func startReplicas(databases []*db.DB) *replicated.Replica {
 	transport := raft.NewMemoryTransport()
 
-	replica1 := replicated.NewReplica(1, []int{2, 3}, transport, databases[0])
-	replica2 := replicated.NewReplica(2, []int{1, 3}, transport, databases[1])
-	replica3 := replicated.NewReplica(3, []int{1, 2}, transport, databases[2])
+	var leader *replicated.Replica
+	for index, database := range databases {
+		id := index + 1
+		replica := replicated.NewReplica(id, peerIDs(id, len(databases)), transport, database)
+		transport.Register(replica.Node())
+		if leader == nil {
+			leader = replica
+		}
+	}
 
-	transport.Register(replica1.Node())
-	transport.Register(replica2.Node())
-	transport.Register(replica3.Node())
+	leader.Node().BecomeLeader()
+	return leader
+}
 
-	replica1.Node().BecomeLeader()
-	return replica1
+func peerIDs(id, count int) []int {
+	peers := make([]int, 0, count-1)
+	for peerID := 1; peerID <= count; peerID++ {
+		if peerID != id {
+			peers = append(peers, peerID)
+		}
+	}
+	return peers
 }
 
 func closeAll(databases []*db.DB) error {
