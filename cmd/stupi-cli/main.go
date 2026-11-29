@@ -22,7 +22,7 @@ func main() {
 func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	input := bufio.NewReader(in)
 	database, err := db.Open(directory)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !isFile(directory) {
 		if _, err := fmt.Fprintf(out, "Database %q does not exist. Create it? [y/N] ", directory); err != nil {
 			return err
 		}
@@ -46,4 +46,9 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	}()
 
 	return runREPL(input, out, query.NewEngine(database), "db> ")
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
