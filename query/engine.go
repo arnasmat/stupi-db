@@ -3,6 +3,8 @@ package query
 import (
 	"errors"
 	"fmt"
+
+	"github.com/arnasmat/stupi-db/db"
 )
 
 var (
@@ -11,13 +13,13 @@ var (
 )
 
 type Engine struct {
-	storage  Storage
+	db       *db.DB
 	commands map[string]command
 }
 
-func NewEngine(storage Storage) *Engine {
+func NewEngine(database *db.DB) *Engine {
 	return &Engine{
-		storage:  storage,
+		db:       database,
 		commands: commands(),
 	}
 }
@@ -42,5 +44,5 @@ func (engine *Engine) Execute(line string) (string, error) {
 	if len(parsedLine.args) != command.argsCount {
 		return "", fmt.Errorf("%w for %s (usage: %s)", ErrWrongArgsCount, command.name, command.documentation)
 	}
-	return command.query(engine.storage, parsedLine.args)
+	return command.query(engine.db, parsedLine.args)
 }

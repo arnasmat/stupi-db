@@ -3,6 +3,8 @@
 package bplustree
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -12,11 +14,27 @@ import (
 	"testing"
 )
 
-const validBootFixture = "STUPI\n1\n128\n0\n1\n1\n0\n"
+func bootBytes(fileVersion byte, blockSize uint32, root, pageCount uint64, level uint32, freeCount uint64, freeIds ...uint64) []byte {
+	content := []byte(bootPrefix)
+	content = append(content, fileVersion)
+	content = binary.LittleEndian.AppendUint32(content, blockSize)
+	content = binary.LittleEndian.AppendUint64(content, root)
+	content = binary.LittleEndian.AppendUint64(content, pageCount)
+	content = binary.LittleEndian.AppendUint32(content, level)
+	content = binary.LittleEndian.AppendUint64(content, freeCount)
+	for _, id := range freeIds {
+		content = binary.LittleEndian.AppendUint64(content, id)
+	}
+	return content
+}
 
-func writeBootFixture(t *testing.T, treePath, content string) {
+func validBootFixture() []byte {
+	return bootBytes(version, 128, 0, 1, 1, 0)
+}
+
+func writeBootFixture(t *testing.T, treePath string, content []byte) {
 	t.Helper()
-	if err := os.WriteFile(treePath+bootFileSuffix, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(treePath+bootFileSuffix, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -70,7 +88,7 @@ func TestWriteBootReplacesPreviousContents(t *testing.T) {
 	t.Parallel()
 	file := newTestFile(t)
 	tree := &BpTree{file: file, blockSize: 128, root: 0, pageCount: 1, level: 1}
-	writeBootFixture(t, file.Name(), strings.Repeat("old contents\n", 100))
+	writeBootFixture(t, file.Name(), []byte(strings.Repeat("old contents\n", 100)))
 	if err := tree.writeBoot(); err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +96,8 @@ func TestWriteBootReplacesPreviousContents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != validBootFixture {
-		t.Errorf("boot contents = %q, want %q", got, validBootFixture)
+	if want := validBootFixture(); !bytes.Equal(got, want) {
+		t.Errorf("boot contents = %x, want %x", got, want)
 	}
 }
 
@@ -87,23 +105,20 @@ func TestReadBootRejectsMalformedFiles(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
-		content string
+		content []byte
 		want    error
 	}{
-		{name: "empty file"},
-		{name: "incomplete header", content: "STUPI\n1\n128\n"},
-		{name: "wrong prefix", content: "OTHER\n1\n128\n0\n1\n1\n0\n", want: ErrNotStupiFile},
-		{name: "wrong version", content: "STUPI\n2\n128\n0\n1\n1\n0\n", want: ErrInvalidVersion},
-		{name: "zero block size", content: "STUPI\n1\n0\n0\n1\n1\n0\n", want: ErrInvalidBlockSize},
-		{name: "negative block size", content: "STUPI\n1\n-1\n0\n1\n1\n0\n", want: ErrInvalidBlockSize},
-		{name: "block smaller than leaf header", content: "STUPI\n1\n28\n0\n1\n1\n0\n", want: ErrInvalidBlockSize},
-		{name: "negative root", content: "STUPI\n1\n128\n-1\n1\n1\n0\n"},
-		{name: "negative page count", content: "STUPI\n1\n128\n0\n-1\n1\n0\n"},
-		{name: "non-numeric level", content: "STUPI\n1\n128\n0\n1\nbad\n0\n"},
-		{name: "negative free count", content: "STUPI\n1\n128\n0\n1\n1\n-1\n", want: ErrInvalidFreeCount},
-		{name: "missing free page", content: "STUPI\n1\n128\n0\n3\n1\n2\n1\n"},
-		{name: "non-numeric free page", content: "STUPI\n1\n128\n0\n3\n1\n1\nbad\n"},
-		{name: "negative free page", content: "STUPI\n1\n128\n0\n3\n1\n1\n-1\n"},
+		{name: "empty file", content: nil, want: ErrNotStupiFile},
+		{name: "incomplete header", content: validBootFixture()[:bootHeaderSize-1], want: ErrNotStupiFile},
+		{name: "wrong prefix", content: append([]byte("OTHER"), validBootFixture()[len(bootPrefix):]...), want: ErrNotStupiFile},
+		{name: "old text format", content: []byte("STUPI\n1\n128\n0\n1\n1\n0\n"), want: ErrNotStupiFile},
+		{name: "wrong version", content: bootBytes(version+1, 128, 0, 1, 1, 0), want: ErrInvalidVersion},
+		{name: "zero block size", content: bootBytes(version, 0, 0, 1, 1, 0), want: ErrInvalidBlockSize},
+		{name: "block smaller than leaf header", content: bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0), want: ErrInvalidBlockSize},
+		{name: "missing free page", content: bootBytes(version, 128, 0, 3, 1, 2, 1), want: ErrInvalidFreeCount},
+		{name: "extra free page", content: bootBytes(version, 128, 0, 3, 1, 1, 1, 2), want: ErrInvalidFreeCount},
+		{name: "truncated free page", content: append(bootBytes(version, 128, 0, 3, 1, 1), 1, 2, 3), want: ErrInvalidFreeCount},
+		{name: "corrupted huge free count", content: bootBytes(version, 128, 0, 3, 1, 1<<62), want: ErrInvalidFreeCount},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tree.db")
@@ -116,15 +131,6 @@ func TestReadBootRejectsMalformedFiles(t *testing.T) {
 				t.Errorf("readBoot error = %v, want %v", err, test.want)
 			}
 		})
-	}
-}
-
-func TestReadBootRejectsBlockSizeOverflow(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "tree.db")
-	writeBootFixture(t, path, "STUPI\n1\n4294967296\n0\n1\n1\n0\n")
-	if _, _, err := readBoot(path); !errors.Is(err, ErrInvalidBlockSize) {
-		t.Fatalf("readBoot error = %v, want %v instead of silently truncating block size", err, ErrInvalidBlockSize)
 	}
 }
 
@@ -157,7 +163,7 @@ func TestWriteContentToTempFileTruncatesExistingFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Repeat("old", 100)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeContentToTempFile(path, "new\n"); err != nil {
+	if err := writeContentToTempFile(path, []byte("new\n")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -167,7 +173,7 @@ func TestWriteContentToTempFileTruncatesExistingFile(t *testing.T) {
 	if string(got) != "new\n" {
 		t.Errorf("temporary file = %q, want %q", got, "new\n")
 	}
-	if err := writeContentToTempFile(filepath.Join(t.TempDir(), "missing", "boot.tmp"), "data"); err == nil {
+	if err := writeContentToTempFile(filepath.Join(t.TempDir(), "missing", "boot.tmp"), []byte("data")); err == nil {
 		t.Fatal("writing into missing parent directory succeeded")
 	}
 }

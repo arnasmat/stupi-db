@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 )
 
 const invalidPageId pageId = math.MaxUint64
@@ -14,6 +15,7 @@ const invalidPageId pageId = math.MaxUint64
 type pageId uint64
 
 type BpTree struct {
+	mu         sync.RWMutex
 	file       *os.File
 	level      uint32
 	root       pageId
@@ -28,11 +30,9 @@ type Entry struct {
 	Value []byte
 }
 
-type Cursor struct {
-	Entries         []Entry
-	HasMore         bool
-	PageSize        int
-	LastReturnedKey []byte
+type TraversalResult struct {
+	Entries []Entry
+	HasMore bool
 }
 
 var (
@@ -121,6 +121,9 @@ func (tree *BpTree) Abort() error {
 }
 
 func (tree *BpTree) Close() error {
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		return err
 	}
@@ -136,15 +139,10 @@ func (tree *BpTree) Close() error {
 	return nil
 }
 
-// todo: impl
-//  get(key), X
-//  delete(key),
-//  put(key, value),
-//  getRange(startKey, endKey),
-//  traverse(startKey, pageSize): cursor,
-//  continue(cursor)`
-
 func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	_, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return nil, false, err
@@ -160,6 +158,9 @@ func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
 		return nil, nil
 	}
 
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
 		return nil, err
@@ -172,14 +173,17 @@ func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
 	return t.collectRangeEntries(leaf, startCellIndex, endKey)
 }
 
-func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
+func (t *BpTree) Traverse(startKey []byte, pageSize int) (*TraversalResult, *Cursor, error) {
 	if pageSize <= 0 {
-		return nil, ErrInvalidPageSize
+		return nil, nil, ErrInvalidPageSize
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
 		func(cell leafCell, target []byte) int {
@@ -188,33 +192,23 @@ func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
 
 	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, pageSize)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cursor := &Cursor{
-		Entries:  entries,
-		HasMore:  hasMore,
-		PageSize: pageSize,
-	}
-	if hasMore {
-		cursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
-	}
-	return cursor, nil
+	result, nextCursor := makeTraversalResult(entries, hasMore, pageSize)
+	return result, nextCursor, nil
 }
 
-func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
-	if cursor == nil {
-		return nil, ErrInvalidCursor
+func (t *BpTree) Continue(cursor *Cursor) (*TraversalResult, *Cursor, error) {
+	if cursor == nil || cursor.PageSize <= 0 {
+		return nil, nil, ErrInvalidCursor
 	}
-	if !cursor.HasMore {
-		return &Cursor{PageSize: cursor.PageSize}, nil
-	}
-	if cursor.PageSize <= 0 {
-		return nil, ErrInvalidCursor
-	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	startCellIndex, found := slices.BinarySearchFunc(leaf.cells, cursor.LastReturnedKey,
 		func(cell leafCell, target []byte) int {
@@ -226,17 +220,23 @@ func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
 
 	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, cursor.PageSize)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	nextCursor := &Cursor{
-		Entries:  entries,
-		HasMore:  hasMore,
-		PageSize: cursor.PageSize,
+	result, nextCursor := makeTraversalResult(entries, hasMore, cursor.PageSize)
+	return result, nextCursor, nil
+}
+
+func makeTraversalResult(entries []Entry, hasMore bool, pageSize int) (*TraversalResult, *Cursor) {
+	result := &TraversalResult{Entries: entries, HasMore: hasMore}
+	if !hasMore {
+		return result, nil
 	}
-	if hasMore {
-		nextCursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+
+	cursor := &Cursor{
+		PageSize:        pageSize,
+		LastReturnedKey: bytes.Clone(entries[len(entries)-1].Key),
 	}
-	return nextCursor, nil
+	return result, cursor
 }
 
 const maxKeySize = 100
@@ -263,6 +263,10 @@ func (t *BpTree) Put(key, value []byte) error {
 	if err := t.ValidatePut(key, value); err != nil {
 		return err
 	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	leafId, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return err
@@ -300,6 +304,9 @@ var ErrKeyDoesntExist = errors.New("key does not exist, nothing to delete")
 const minLeafRecords = 2
 
 func (t *BpTree) Delete(key []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	leafId, childIndex, parent, leaf, err := t.findLeafWithParent(key)
 	if err != nil {
 		return err
