@@ -29,7 +29,7 @@ type DB struct {
 	nextIndex uint64
 }
 
-func (db *DB) apply(e wal.Entry) error {
+func (db *DB) applyToTree(e wal.Entry) error {
 	switch e.Type {
 	case wal.EntryPut:
 		return db.tree.Put(e.Key, e.Value)
@@ -45,7 +45,7 @@ func (db *DB) replay(entries []wal.Entry, appliedIndex uint64) error {
 		if e.Index <= appliedIndex {
 			continue
 		}
-		err := db.apply(e)
+		err := db.applyToTree(e)
 		if err != nil {
 			return fmt.Errorf("db: replay index %d: %w", e.Index, err)
 		}
@@ -166,7 +166,7 @@ func (db *DB) Put(key []byte, value []byte) error {
 		return fmt.Errorf("db: put: %w", err)
 	}
 	db.nextIndex++
-	if err := db.apply(e); err != nil {
+	if err := db.applyToTree(e); err != nil {
 		return db.abort(err)
 	}
 
@@ -191,7 +191,7 @@ func (db *DB) Delete(key []byte) (bool, error) {
 		return false, fmt.Errorf("db: delete: %w", err)
 	}
 	db.nextIndex++
-	if err := db.apply(e); err != nil {
+	if err := db.applyToTree(e); err != nil {
 		return false, db.abort(err)
 	}
 
