@@ -252,6 +252,9 @@ func TestLeaderStepsDownOnHigherTerm(t *testing.T) {
 	if leader.currentTerm != 5 {
 		t.Fatalf("currentTerm = %d, want 5", leader.currentTerm)
 	}
+	if got := cluster.nodes[3].lastIndex(); got != 0 {
+		t.Fatalf("node 3 lastIndex = %d, want 0 (a stepped-down leader must not keep replicating)", got)
+	}
 }
 
 func TestOldTermEntryIsNotCommittedByCounting(t *testing.T) {

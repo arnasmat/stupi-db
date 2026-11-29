@@ -152,6 +152,9 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 
 func (node *Node) replicateAndCommit() error {
 	for _, peerID := range node.peerIDs {
+		if node.role != leader {
+			break
+		}
 		node.replicateTo(peerID)
 	}
 	node.commitFromMajority()
@@ -159,7 +162,7 @@ func (node *Node) replicateAndCommit() error {
 }
 
 func (node *Node) replicateTo(peerID int) {
-	for node.role == leader {
+	for {
 		req := node.requestFor(peerID)
 
 		resp, err := node.transport.AppendEntries(peerID, req)
