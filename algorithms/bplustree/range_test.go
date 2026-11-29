@@ -4,7 +4,6 @@ package bplustree
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -59,33 +58,33 @@ func assertRangeEntries(t *testing.T, got, want []Entry) {
 	}
 }
 
-func assertTraversalPages(t *testing.T, tree *BpTree, cursor *Cursor, want []Entry, pageSize int) {
+func assertTraversalPages(t *testing.T, tree *BpTree, result *TraversalResult, cursor *Cursor, want []Entry, pageSize int) {
 	t.Helper()
 	for {
 		pageLength := min(pageSize, len(want))
-		assertRangeEntries(t, cursor.Entries, want[:pageLength])
+		assertRangeEntries(t, result.Entries, want[:pageLength])
 		want = want[pageLength:]
-		if cursor.HasMore != (len(want) > 0) {
-			t.Fatalf("HasMore = %t with %d entries remaining", cursor.HasMore, len(want))
+		if result.HasMore != (len(want) > 0) {
+			t.Fatalf("HasMore = %t with %d entries remaining", result.HasMore, len(want))
 		}
-		if !cursor.HasMore {
-			if cursor.LastReturnedKey != nil {
-				t.Fatal("exhausted cursor retained a continuation key")
+		if !result.HasMore {
+			if cursor != nil {
+				t.Fatal("exhausted traversal returned a continuation cursor")
 			}
 			return
 		}
-		if cursor.PageSize != pageSize || !bytes.Equal(cursor.LastReturnedKey, cursor.Entries[pageLength-1].Key) {
-			t.Fatal("cursor continuation state does not match its page")
+		if cursor == nil || cursor.PageSize != pageSize || !bytes.Equal(cursor.LastReturnedKey, result.Entries[pageLength-1].Key) {
+			t.Fatal("cursor continuation state does not match its traversal result")
 		}
 		previous := cursor
-		next, err := tree.Continue(cursor)
+		nextResult, nextCursor, err := tree.Continue(cursor)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if next == previous {
-			t.Fatal("Continue returned its input cursor instead of a new page")
+		if nextCursor == previous {
+			t.Fatal("Continue returned its input cursor instead of new continuation state")
 		}
-		cursor = next
+		result, cursor = nextResult, nextCursor
 	}
 }
 
@@ -138,50 +137,46 @@ func TestTraverseAndContinuePages(t *testing.T) {
 	for _, startKey := range [][]byte{nil, {}, []byte("0000"), []byte("0000a"), []byte("0123"), []byte("0299"), []byte("0300")} {
 		for _, pageSize := range []int{1, 2, 5, 16, 100, 300, 301, math.MaxInt} {
 			t.Run(fmt.Sprintf("start=%x/pageSize=%d", startKey, pageSize), func(t *testing.T) {
-				cursor, err := tree.Traverse(startKey, pageSize)
+				result, cursor, err := tree.Traverse(startKey, pageSize)
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertTraversalPages(t, tree, cursor, referenceRangeEntries(records, startKey, nil), pageSize)
+				assertTraversalPages(t, tree, result, cursor, referenceRangeEntries(records, startKey, nil), pageSize)
 			})
 		}
 	}
 	tree = reopenGetTestTree(t, tree)
-	cursor, err := tree.Traverse(nil, 17)
+	result, cursor, err := tree.Traverse(nil, 17)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTraversalPages(t, tree, cursor, referenceRangeEntries(records, nil, nil), 17)
+	assertTraversalPages(t, tree, result, cursor, referenceRangeEntries(records, nil, nil), 17)
 }
 
 func TestTraverseEmptyKeysAndExhaustion(t *testing.T) {
 	tree, records := newRangeTestTree(t, []string{"", "\x00", "a", "a\x00", "\xff"})
-	cursor, err := tree.Traverse(nil, 1)
+	result, cursor, err := tree.Traverse(nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTraversalPages(t, tree, cursor, referenceRangeEntries(records, nil, nil), 1)
-	ended, err := tree.Traverse([]byte("\xff\xff"), 2)
-	if err != nil || len(ended.Entries) != 0 || ended.HasMore {
-		t.Fatalf("past-end traversal = (%v, %v)", ended, err)
+	assertTraversalPages(t, tree, result, cursor, referenceRangeEntries(records, nil, nil), 1)
+	ended, endedCursor, err := tree.Traverse([]byte("\xff\xff"), 2)
+	if err != nil || len(ended.Entries) != 0 || ended.HasMore || endedCursor != nil {
+		t.Fatalf("past-end traversal = (%v, %v, %v)", ended, endedCursor, err)
 	}
 	if err := tree.Put([]byte("\xff\xff\xff"), []byte("new")); err != nil {
 		t.Fatal(err)
 	}
-	next, err := tree.Continue(ended)
-	if err != nil || next == ended || next.HasMore || len(next.Entries) != 0 {
-		t.Fatalf("exhausted continuation = (%v, %v)", next, err)
-	}
 	empty, _ := newRangeTestTree(t, nil)
-	cursor, err = empty.Traverse(nil, 3)
-	if err != nil || cursor.HasMore || len(cursor.Entries) != 0 {
-		t.Fatalf("empty traversal = (%v, %v)", cursor, err)
+	result, cursor, err = empty.Traverse(nil, 3)
+	if err != nil || result.HasMore || len(result.Entries) != 0 || cursor != nil {
+		t.Fatalf("empty traversal = (%v, %v, %v)", result, cursor, err)
 	}
 }
 
 func TestContinueSeesLiveChangesWithoutMutatingPreviousPage(t *testing.T) {
 	tree, _ := newRangeTestTree(t, []string{"a", "c", "e", "g", "i"})
-	first, err := tree.Traverse(nil, 2)
+	first, firstCursor, err := tree.Traverse(nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +190,7 @@ func TestContinueSeesLiveChangesWithoutMutatingPreviousPage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	second, err := tree.Continue(first)
+	second, secondCursor, err := tree.Continue(firstCursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,12 +199,12 @@ func TestContinueSeesLiveChangesWithoutMutatingPreviousPage(t *testing.T) {
 	}
 	assertRangeEntries(t, second.Entries, []Entry{{Key: []byte("d"), Value: []byte("ahead")}, {Key: []byte("e"), Value: []byte("updated")}})
 	assertRangeEntries(t, first.Entries, []Entry{{Key: []byte("a"), Value: []byte("v:a")}, {Key: []byte("c"), Value: []byte("v:c")}})
-	third, err := tree.Continue(second)
-	if err != nil || third.HasMore {
+	third, thirdCursor, err := tree.Continue(secondCursor)
+	if err != nil || third.HasMore || thirdCursor != nil {
 		t.Fatalf("last page = (%v, %v)", third, err)
 	}
 	assertRangeEntries(t, third.Entries, []Entry{{Key: []byte("i"), Value: []byte("v:i")}, {Key: []byte("z"), Value: []byte("last")}})
-	repeated, err := tree.Continue(first)
+	repeated, _, err := tree.Continue(firstCursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,11 +217,11 @@ func TestContinueAfterMergesRootChangesAndPageReuse(t *testing.T) {
 		keys[i] = fmt.Sprintf("k:%03d", i)
 	}
 	tree, records := newRangeTestTree(t, keys)
-	cursor, err := tree.Traverse(nil, 5)
+	result, cursor, err := tree.Traverse(nil, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := bytes.Clone(cursor.Entries[4].Key)
+	bookmark := bytes.Clone(result.Entries[4].Key)
 	originalPageCount := tree.pageCount
 	for i := 0; i <= 200; i++ {
 		if err := tree.Delete([]byte(keys[i])); err != nil {
@@ -252,11 +247,11 @@ func TestContinueAfterMergesRootChangesAndPageReuse(t *testing.T) {
 	for len(want) > 0 && bytes.Compare(want[0].Key, bookmark) <= 0 {
 		want = want[1:]
 	}
-	next, err := tree.Continue(cursor)
+	next, nextCursor, err := tree.Continue(cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTraversalPages(t, tree, next, want, 5)
+	assertTraversalPages(t, tree, next, nextCursor, want, 5)
 	tree = reopenGetTestTree(t, tree)
 	entries, err := tree.GetRange(nil, nil)
 	if err != nil {
@@ -274,13 +269,13 @@ func TestRangeResultsAndCursorBookmarkAreCallerOwned(t *testing.T) {
 	entries[0].Key[0] = 'z'
 	entries[0].Value[0] = 'X'
 	assertGetResult(t, tree, []byte("a"), []byte("v:a"), true)
-	cursor, err := tree.Traverse(nil, 2)
+	result, cursor, err := tree.Traverse(nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor.Entries[1].Key[0] = 'z'
-	cursor.Entries[1].Value[0] = 'X'
-	next, err := tree.Continue(cursor)
+	result.Entries[1].Key[0] = 'z'
+	result.Entries[1].Value[0] = 'X'
+	next, _, err := tree.Continue(cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,15 +286,15 @@ func TestRangeResultsAndCursorBookmarkAreCallerOwned(t *testing.T) {
 func TestRangeArgumentValidation(t *testing.T) {
 	tree, _ := newRangeTestTree(t, []string{"a", "b"})
 	for _, size := range []int{0, -1, math.MinInt} {
-		cursor, err := tree.Traverse(nil, size)
-		if cursor != nil || !errors.Is(err, ErrInvalidPageSize) {
-			t.Fatalf("Traverse pageSize %d = (%v, %v)", size, cursor, err)
+		result, cursor, err := tree.Traverse(nil, size)
+		if result != nil || cursor != nil || !errors.Is(err, ErrInvalidPageSize) {
+			t.Fatalf("Traverse pageSize %d = (%v, %v, %v)", size, result, cursor, err)
 		}
 	}
-	for _, cursor := range []*Cursor{nil, {HasMore: true}, {HasMore: true, PageSize: -1}} {
-		next, err := tree.Continue(cursor)
-		if next != nil || !errors.Is(err, ErrInvalidCursor) {
-			t.Fatalf("invalid Continue = (%v, %v)", next, err)
+	for _, cursor := range []*Cursor{nil, {}, {PageSize: -1}} {
+		next, nextCursor, err := tree.Continue(cursor)
+		if next != nil || nextCursor != nil || !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("invalid Continue = (%v, %v, %v)", next, nextCursor, err)
 		}
 	}
 }
@@ -317,66 +312,52 @@ func TestContinueReconstructedOnAnotherTree(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source, _ := newRangeTestTree(t, test.sourceKeys)
-			cursor, err := source.Traverse(nil, test.pageSize)
+			result, cursor, err := source.Traverse(nil, test.pageSize)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !cursor.HasMore {
+			if !result.HasMore {
 				t.Fatal("fixture did not produce a continuation")
 			}
-			state := Cursor{
-				HasMore:         cursor.HasMore,
-				PageSize:        cursor.PageSize,
-				LastReturnedKey: cursor.LastReturnedKey,
-			}
-			encoded, err := json.Marshal(state)
-			if err != nil {
-				t.Fatal(err)
-			}
+			encoded := cursor.Serialize()
 			if err := source.Close(); err != nil {
 				t.Fatal(err)
 			}
-			var restored Cursor
-			if err := json.Unmarshal(encoded, &restored); err != nil {
+			restored, err := Deserialize(encoded)
+			if err != nil {
 				t.Fatal(err)
-			}
-			if len(restored.Entries) != 0 {
-				t.Fatal("reconstructed cursor unexpectedly contains previous results")
-			}
-			if len(restored.LastReturnedKey) == 0 {
-				restored.LastReturnedKey = nil
 			}
 			receiver, records := newRangeTestTree(t, test.receiverKeys)
 			want := referenceRangeEntries(records, nil, nil)
 			for len(want) > 0 && bytes.Compare(want[0].Key, restored.LastReturnedKey) <= 0 {
 				want = want[1:]
 			}
-			next, err := receiver.Continue(&restored)
+			next, nextCursor, err := receiver.Continue(restored)
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertTraversalPages(t, receiver, next, want, test.pageSize)
+			assertTraversalPages(t, receiver, next, nextCursor, want, test.pageSize)
 		})
 	}
 }
 
-func TestContinueExhaustedCursorDoesNotReadTree(t *testing.T) {
+func TestContinueInvalidCursorDoesNotReadTree(t *testing.T) {
 	tree, _ := newRangeTestTree(t, []string{"a"})
-	ended, err := tree.Traverse(nil, 1)
+	ended, cursor, err := tree.Traverse(nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ended.HasMore || ended.LastReturnedKey != nil {
-		t.Fatal("final page contains continuation state")
+	if ended.HasMore || cursor != nil {
+		t.Fatal("final result contains continuation state")
 	}
 	if err := tree.Close(); err != nil {
 		t.Fatal(err)
 	}
 	tree.pager = newPager(tree.file, tree.blockSize)
-	for _, cursor := range []*Cursor{ended, {}} {
-		next, err := tree.Continue(cursor)
-		if err != nil || next == nil || next.HasMore || len(next.Entries) != 0 || next.LastReturnedKey != nil {
-			t.Fatalf("exhausted Continue = (%v, %v)", next, err)
+	for _, cursor := range []*Cursor{cursor, {}} {
+		next, nextCursor, err := tree.Continue(cursor)
+		if next != nil || nextCursor != nil || !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("invalid Continue = (%v, %v, %v)", next, nextCursor, err)
 		}
 	}
 }
@@ -401,16 +382,16 @@ func TestRangesSkipEmptyLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRangeEntries(t, entries, want)
-	cursor, err := tree.Traverse(nil, 2)
+	result, cursor, err := tree.Traverse(nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTraversalPages(t, tree, cursor, want, 2)
+	assertTraversalPages(t, tree, result, cursor, want, 2)
 }
 
 func TestRangeReadErrorsAndInclusiveEndDoesNotReadBeyondBound(t *testing.T) {
 	tree := newTwoLevelGetTree(t)
-	cursor, err := tree.Traverse([]byte("s"), 1)
+	_, cursor, err := tree.Traverse([]byte("s"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,11 +405,11 @@ func TestRangeReadErrorsAndInclusiveEndDoesNotReadBeyondBound(t *testing.T) {
 	if entries, err := tree.GetRange(nil, nil); entries != nil || !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("GetRange read error = (%v, %v)", entries, err)
 	}
-	if cursor, err := tree.Traverse([]byte("t"), 1); cursor != nil || !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("Traverse read error = (%v, %v)", cursor, err)
+	if result, cursor, err := tree.Traverse([]byte("t"), 1); result != nil || cursor != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Traverse read error = (%v, %v, %v)", result, cursor, err)
 	}
-	if next, err := tree.Continue(cursor); next != nil || !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("Continue read error = (%v, %v)", next, err)
+	if next, nextCursor, err := tree.Continue(cursor); next != nil || nextCursor != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Continue read error = (%v, %v, %v)", next, nextCursor, err)
 	}
 	tree.pager.discardBlock(1)
 	entries, err := tree.GetRange([]byte("ant"), []byte("bee"))
@@ -440,7 +421,7 @@ func TestRangeReadErrorsAndInclusiveEndDoesNotReadBeyondBound(t *testing.T) {
 
 func TestRangeInitialSeekErrors(t *testing.T) {
 	tree, _ := newRangeTestTree(t, []string{"a", "b", "c"})
-	cursor, err := tree.Traverse(nil, 1)
+	_, cursor, err := tree.Traverse(nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,11 +435,11 @@ func TestRangeInitialSeekErrors(t *testing.T) {
 	if entries, err := tree.GetRange(nil, nil); entries != nil || !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("GetRange seek error = (%v, %v)", entries, err)
 	}
-	if next, err := tree.Traverse(nil, 1); next != nil || !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("Traverse seek error = (%v, %v)", next, err)
+	if next, cursor, err := tree.Traverse(nil, 1); next != nil || cursor != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Traverse seek error = (%v, %v, %v)", next, cursor, err)
 	}
-	if next, err := tree.Continue(cursor); next != nil || !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("Continue seek error = (%v, %v)", next, err)
+	if next, nextCursor, err := tree.Continue(cursor); next != nil || nextCursor != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Continue seek error = (%v, %v, %v)", next, nextCursor, err)
 	}
 }
 
@@ -486,8 +467,8 @@ func TestRangeRejectsBrokenLeafLinks(t *testing.T) {
 			if entries, err := tree.GetRange(nil, nil); entries != nil || !errors.Is(err, test.wantErr) {
 				t.Fatalf("broken-link GetRange = (%v, %v)", entries, err)
 			}
-			if cursor, err := tree.Traverse(nil, 100); cursor != nil || !errors.Is(err, test.wantErr) {
-				t.Fatalf("broken-link Traverse = (%v, %v)", cursor, err)
+			if result, cursor, err := tree.Traverse(nil, 100); result != nil || cursor != nil || !errors.Is(err, test.wantErr) {
+				t.Fatalf("broken-link Traverse = (%v, %v, %v)", result, cursor, err)
 			}
 		})
 	}
@@ -515,11 +496,11 @@ func TestRangeQueriesDoNotModifyStoredPages(t *testing.T) {
 	}
 	want := referenceRangeEntries(records, nil, nil)
 	assertRangeEntries(t, entries, want)
-	cursor, err := tree.Traverse(nil, 3)
+	result, cursor, err := tree.Traverse(nil, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTraversalPages(t, tree, cursor, want, 3)
+	assertTraversalPages(t, tree, result, cursor, want, 3)
 	for id, block := range tree.pager.blocks {
 		if block.modified {
 			t.Fatalf("range read dirtied page %d", id)

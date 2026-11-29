@@ -1,0 +1,26 @@
+// VIBECODED TESTS BY AI, the only part of the codebase that wasnt properly made by us.
+
+package query
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestHelpCommand(t *testing.T) {
+	engine := NewEngine(nil)
+	want := "CONTINUE <cursor>\nDEL <key>\nGET <key>\nGETRANGE <start> <end>\nHELP\nPUT <key> <value>\nTRAVERSE <start> <page-size>"
+	for _, name := range []string{"HELP", "help", "HeLp"} {
+		output, err := engine.Execute(name)
+		if err != nil || output != want {
+			t.Fatalf("Execute(%q) = (%q, %v), want %q", name, output, err, want)
+		}
+	}
+}
+
+func TestHelpRejectsArguments(t *testing.T) {
+	engine := NewEngine(nil)
+	if _, err := engine.Execute("HELP GET"); !errors.Is(err, ErrWrongArgsCount) {
+		t.Fatalf("error = %v, want ErrWrongArgsCount", err)
+	}
+}

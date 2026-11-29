@@ -30,11 +30,9 @@ type Entry struct {
 	Value []byte
 }
 
-type Cursor struct {
-	Entries         []Entry
-	HasMore         bool
-	PageSize        int
-	LastReturnedKey []byte
+type TraversalResult struct {
+	Entries []Entry
+	HasMore bool
 }
 
 var (
@@ -175,9 +173,9 @@ func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
 	return t.collectRangeEntries(leaf, startCellIndex, endKey)
 }
 
-func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
+func (t *BpTree) Traverse(startKey []byte, pageSize int) (*TraversalResult, *Cursor, error) {
 	if pageSize <= 0 {
-		return nil, ErrInvalidPageSize
+		return nil, nil, ErrInvalidPageSize
 	}
 
 	t.mu.RLock()
@@ -185,7 +183,7 @@ func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	startCellIndex, _ := slices.BinarySearchFunc(leaf.cells, startKey,
 		func(cell leafCell, target []byte) int {
@@ -194,28 +192,15 @@ func (t *BpTree) Traverse(startKey []byte, pageSize int) (*Cursor, error) {
 
 	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, pageSize)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cursor := &Cursor{
-		Entries:  entries,
-		HasMore:  hasMore,
-		PageSize: pageSize,
-	}
-	if hasMore {
-		cursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
-	}
-	return cursor, nil
+	result, nextCursor := makeTraversalResult(entries, hasMore, pageSize)
+	return result, nextCursor, nil
 }
 
-func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
-	if cursor == nil {
-		return nil, ErrInvalidCursor
-	}
-	if !cursor.HasMore {
-		return &Cursor{PageSize: cursor.PageSize}, nil
-	}
-	if cursor.PageSize <= 0 {
-		return nil, ErrInvalidCursor
+func (t *BpTree) Continue(cursor *Cursor) (*TraversalResult, *Cursor, error) {
+	if cursor == nil || cursor.PageSize <= 0 {
+		return nil, nil, ErrInvalidCursor
 	}
 
 	t.mu.RLock()
@@ -223,7 +208,7 @@ func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
 
 	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	startCellIndex, found := slices.BinarySearchFunc(leaf.cells, cursor.LastReturnedKey,
 		func(cell leafCell, target []byte) int {
@@ -235,17 +220,23 @@ func (t *BpTree) Continue(cursor *Cursor) (*Cursor, error) {
 
 	entries, hasMore, err := t.collectPageEntries(leaf, startCellIndex, cursor.PageSize)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	nextCursor := &Cursor{
-		Entries:  entries,
-		HasMore:  hasMore,
-		PageSize: cursor.PageSize,
+	result, nextCursor := makeTraversalResult(entries, hasMore, cursor.PageSize)
+	return result, nextCursor, nil
+}
+
+func makeTraversalResult(entries []Entry, hasMore bool, pageSize int) (*TraversalResult, *Cursor) {
+	result := &TraversalResult{Entries: entries, HasMore: hasMore}
+	if !hasMore {
+		return result, nil
 	}
-	if hasMore {
-		nextCursor.LastReturnedKey = bytes.Clone(entries[len(entries)-1].Key)
+
+	cursor := &Cursor{
+		PageSize:        pageSize,
+		LastReturnedKey: bytes.Clone(entries[len(entries)-1].Key),
 	}
-	return nextCursor, nil
+	return result, cursor
 }
 
 const maxKeySize = 100
