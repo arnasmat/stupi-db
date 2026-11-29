@@ -198,6 +198,30 @@ func (db *DB) Delete(key []byte) (bool, error) {
 	return true, nil
 }
 
+func (db *DB) Apply(entry wal.Entry) (bool, error) {
+	switch entry.Type {
+	case wal.EntryPut:
+		_, existed, err := db.Get(entry.Key)
+		if err != nil {
+			return false, err
+		}
+		return existed, db.Put(entry.Key, entry.Value)
+	case wal.EntryDelete:
+		return db.Delete(entry.Key)
+	default:
+		return false, fmt.Errorf("db: apply: unknown entry type %d", entry.Type)
+	}
+}
+
+func (db *DB) ValidatePut(key, value []byte) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
+		return ErrClosed
+	}
+	return db.tree.ValidatePut(key, value)
+}
+
 func (db *DB) Close() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
