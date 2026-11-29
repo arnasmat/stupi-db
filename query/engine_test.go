@@ -6,47 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/arnasmat/stupi-db/db"
 )
 
-type fakeStorage struct {
-	data map[string]string
-	err  error
-}
-
-func newFakeStorage() *fakeStorage {
-	return &fakeStorage{data: make(map[string]string)}
-}
-
-func (storage *fakeStorage) Get(key []byte) ([]byte, bool, error) {
-	if storage.err != nil {
-		return nil, false, storage.err
-	}
-	value, ok := storage.data[string(key)]
-	if !ok {
-		return nil, false, nil
-	}
-	return []byte(value), true, nil
-}
-
-func (storage *fakeStorage) Put(key, value []byte) error {
-	if storage.err != nil {
-		return storage.err
-	}
-	storage.data[string(key)] = string(value)
-	return nil
-}
-
-func (storage *fakeStorage) Delete(key []byte) (bool, error) {
-	if storage.err != nil {
-		return false, storage.err
-	}
-	_, existed := storage.data[string(key)]
-	delete(storage.data, string(key))
-	return existed, nil
-}
-
 func TestEngineCommands(t *testing.T) {
-	engine := NewEngine(newFakeStorage())
+	engine, _ := newCommandTestEngine(t)
 
 	steps := []struct {
 		line string
@@ -95,7 +60,7 @@ func TestEngineErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
-			engine := NewEngine(newFakeStorage())
+			engine, _ := newCommandTestEngine(t)
 			_, err := engine.Execute(tt.line)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Execute(%q) error = %v, want %v", tt.line, err, tt.wantErr)
@@ -105,10 +70,10 @@ func TestEngineErrors(t *testing.T) {
 }
 
 func TestEngineWrapsStorageErrors(t *testing.T) {
-	errBroken := errors.New("storage is broken")
-	storage := newFakeStorage()
-	storage.err = errBroken
-	engine := NewEngine(storage)
+	engine, database := newCommandTestEngine(t)
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		line       string
@@ -121,8 +86,8 @@ func TestEngineWrapsStorageErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		_, err := engine.Execute(tt.line)
-		if !errors.Is(err, errBroken) {
-			t.Fatalf("Execute(%q) error = %v, want the storage error", tt.line, err)
+		if !errors.Is(err, db.ErrClosed) {
+			t.Fatalf("Execute(%q) error = %v, want db.ErrClosed", tt.line, err)
 		}
 		if !strings.HasPrefix(err.Error(), tt.wantPrefix) {
 			t.Fatalf("Execute(%q) error = %q, want prefix %q", tt.line, err, tt.wantPrefix)
