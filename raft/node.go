@@ -19,6 +19,12 @@ type StateMachine interface {
 	Apply(entry wal.Entry) (existed bool, err error)
 }
 
+type LogStore interface {
+	Entries() ([]wal.Entry, error)
+	Append(entry wal.Entry) error
+	TruncateAfter(index uint64) error
+}
+
 type Node struct {
 	id          int
 	role        role
@@ -32,6 +38,7 @@ type Node struct {
 	peerIDs      []int
 	transport    Transport
 	stateMachine StateMachine
+	logStore     LogStore
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
@@ -45,16 +52,24 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine) *Node {
-	return &Node{
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore) (*Node, error) {
+	storedEntries, err := logStore.Entries()
+	if err != nil {
+		return nil, fmt.Errorf("raft: load log: %w", err)
+	}
+	node := &Node{
 		id:           id,
 		role:         follower,
+		log:          storedEntries,
 		peerIDs:      slices.Clone(peerIDs),
 		transport:    transport,
 		stateMachine: stateMachine,
+		logStore:     logStore,
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
 	}
+	node.currentTerm, _ = node.termAt(node.lastIndex())
+	return node, nil
 }
 
 func (node *Node) BecomeLeader() {
@@ -75,7 +90,10 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 		return node.reply(false)
 	}
 
-	node.mergeEntries(req.Entries)
+	if err := node.mergeEntries(req.Entries); err != nil {
+		log.Printf("raft: node %d: %v", node.id, err)
+		return node.reply(false)
+	}
 	node.followLeaderCommit(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
 
 	if err := node.applyCommitted(); err != nil {
@@ -102,17 +120,26 @@ func (node *Node) hasEntry(index, term uint64) bool {
 	return ok && existingTerm == term
 }
 
-func (node *Node) mergeEntries(entries []wal.Entry) {
+func (node *Node) mergeEntries(entries []wal.Entry) error {
 	for i, entry := range entries {
 		if node.hasEntry(entry.Index, entry.Term) {
 			continue
 		}
 		if entry.Index <= node.lastIndex() {
+			if err := node.logStore.TruncateAfter(entry.Index - 1); err != nil {
+				return fmt.Errorf("raft: truncate log after %d: %w", entry.Index-1, err)
+			}
 			node.log = node.log[:entry.Index-1]
 		}
-		node.log = append(node.log, entries[i:]...)
-		return
+		for _, newEntry := range entries[i:] {
+			if err := node.logStore.Append(newEntry); err != nil {
+				return fmt.Errorf("raft: store entry %d: %w", newEntry.Index, err)
+			}
+			node.log = append(node.log, newEntry)
+		}
+		return nil
 	}
+	return nil
 }
 
 func (node *Node) followLeaderCommit(leaderCommit, lastNewIndex uint64) {
@@ -134,6 +161,9 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 		Type:  entryType,
 		Key:   bytes.Clone(key),
 		Value: bytes.Clone(value),
+	}
+	if err := node.logStore.Append(entry); err != nil {
+		return false, fmt.Errorf("raft: store entry %d: %w", entry.Index, err)
 	}
 	node.log = append(node.log, entry)
 

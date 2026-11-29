@@ -5,11 +5,13 @@ package replicated
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
-	"github.com/arnasmat/stupi-db/db"
+	"github.com/arnasmat/stupi-db/bplustreestore"
 	"github.com/arnasmat/stupi-db/raft"
+	"github.com/arnasmat/stupi-db/wal"
 )
 
 func newTestReplicas(t *testing.T) []*Replica {
@@ -18,12 +20,21 @@ func newTestReplicas(t *testing.T) []*Replica {
 	peers := map[int][]int{1: {2, 3}, 2: {1, 3}, 3: {1, 2}}
 	replicas := make([]*Replica, 0, 3)
 	for id := 1; id <= 3; id++ {
-		database, err := db.Create(t.TempDir(), 8192)
+		dir := t.TempDir()
+		store, err := bplustreestore.Create(dir, 8192)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = database.Close() })
-		replica := NewReplica(id, peers[id], transport, database)
+		t.Cleanup(func() { _ = store.Close() })
+		log, _, err := wal.Open(filepath.Join(dir, "wal.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = log.Close() })
+		replica, err := NewReplica(id, peers[id], transport, store, log)
+		if err != nil {
+			t.Fatal(err)
+		}
 		transport.Register(replica.Node())
 		replicas = append(replicas, replica)
 	}

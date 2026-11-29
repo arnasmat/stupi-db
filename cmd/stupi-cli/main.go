@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/arnasmat/stupi-db/db"
 	"github.com/arnasmat/stupi-db/query"
 )
 
@@ -21,7 +20,7 @@ func main() {
 
 func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	input := bufio.NewReader(in)
-	databases, err := openNodeDatabases(directory, db.Open)
+	leader, files, err := openCluster(directory, nodeCount, false)
 	if errors.Is(err, os.ErrNotExist) && !isFile(directory) {
 		if _, err := fmt.Fprintf(out, "Database %q does not exist. Create it? [y/N] ", directory); err != nil {
 			return err
@@ -34,9 +33,7 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		if answer != "y" && answer != "yes" {
 			return nil
 		}
-		databases, err = openNodeDatabases(directory, func(nodeDirectory string) (*db.DB, error) {
-			return db.Create(nodeDirectory, 8192)
-		})
+		leader, files, err = openCluster(directory, nodeCount, true)
 		if err != nil {
 			return err
 		}
@@ -44,10 +41,10 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, closeAll(databases))
+		err = errors.Join(err, closeAll(files))
 	}()
 
-	return runREPL(input, out, query.NewEngine(startReplicas(databases)), "db> ")
+	return runREPL(input, out, query.NewEngine(leader), "db> ")
 }
 
 func isFile(path string) bool {

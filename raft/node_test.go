@@ -37,10 +37,58 @@ func (sm *fakeStateMachine) Apply(entry wal.Entry) (bool, error) {
 	return existed, nil
 }
 
+type fakeLogStore struct {
+	entries  []wal.Entry
+	failWith error
+}
+
+func newFakeLogStore() *fakeLogStore {
+	return &fakeLogStore{}
+}
+
+func (store *fakeLogStore) Entries() ([]wal.Entry, error) {
+	if store.failWith != nil {
+		return nil, store.failWith
+	}
+	return slices.Clone(store.entries), nil
+}
+
+func (store *fakeLogStore) Append(entry wal.Entry) error {
+	if store.failWith != nil {
+		return store.failWith
+	}
+	store.entries = append(store.entries, entry)
+	return nil
+}
+
+func (store *fakeLogStore) TruncateAfter(index uint64) error {
+	if store.failWith != nil {
+		return store.failWith
+	}
+	store.entries = slices.DeleteFunc(store.entries, func(entry wal.Entry) bool { return entry.Index > index })
+	return nil
+}
+
+func mustNode(node *Node, err error) *Node {
+	if err != nil {
+		panic(err)
+	}
+	return node
+}
+
+func summarize(entries []wal.Entry) []string {
+	summary := []string{}
+	for _, entry := range entries {
+		summary = append(summary, fmt.Sprintf("%d/%d", entry.Index, entry.Term))
+	}
+	return summary
+}
+
 type testCluster struct {
 	transport *MemoryTransport
 	nodes     map[int]*Node
 	machines  map[int]*fakeStateMachine
+	stores    map[int]*fakeLogStore
 }
 
 func newTestCluster(size int) *testCluster {
@@ -48,21 +96,28 @@ func newTestCluster(size int) *testCluster {
 		transport: NewMemoryTransport(),
 		nodes:     make(map[int]*Node),
 		machines:  make(map[int]*fakeStateMachine),
+		stores:    make(map[int]*fakeLogStore),
 	}
 	for id := 1; id <= size; id++ {
-		var peerIDs []int
-		for peerID := 1; peerID <= size; peerID++ {
-			if peerID != id {
-				peerIDs = append(peerIDs, peerID)
-			}
-		}
-		machine := newFakeStateMachine()
-		node := NewNode(id, peerIDs, cluster.transport, machine)
-		cluster.transport.Register(node)
-		cluster.nodes[id] = node
-		cluster.machines[id] = machine
+		cluster.machines[id] = newFakeStateMachine()
+		cluster.stores[id] = newFakeLogStore()
+		cluster.startNode(id, size)
 	}
 	return cluster
+}
+
+func (cluster *testCluster) startNode(id, size int) *Node {
+	var peerIDs []int
+	for peerID := 1; peerID <= size; peerID++ {
+		if peerID != id {
+			peerIDs = append(peerIDs, peerID)
+		}
+	}
+	store := cluster.stores[id]
+	node := mustNode(NewNode(id, peerIDs, cluster.transport, cluster.machines[id], store))
+	cluster.transport.Register(node)
+	cluster.nodes[id] = node
+	return node
 }
 
 func (cluster *testCluster) electLeader(id int, term uint64) *Node {
@@ -90,11 +145,7 @@ func logWithTerms(terms ...uint64) []wal.Entry {
 }
 
 func logOf(node *Node) []string {
-	summary := []string{}
-	for _, entry := range node.log {
-		summary = append(summary, fmt.Sprintf("%d/%d", entry.Index, entry.Term))
-	}
-	return summary
+	return summarize(node.log)
 }
 
 func mustPropose(t *testing.T, node *Node, key string) {
@@ -298,8 +349,8 @@ func (transport *countingTransport) AppendEntries(peerID int, req AppendEntriesR
 func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	leader := NewNode(1, []int{2}, counter, newFakeStateMachine())
-	follower := NewNode(2, []int{1}, memory, newFakeStateMachine())
+	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore()))
+	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore()))
 	memory.Register(leader)
 	memory.Register(follower)
 
@@ -402,7 +453,7 @@ func TestHandleAppendEntries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			node := NewNode(1, nil, nil, newFakeStateMachine())
+			node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), newFakeLogStore()))
 			node.currentTerm = tt.nodeTerm
 			node.log = tt.nodeLog
 			node.commitIndex = tt.nodeCommit
