@@ -88,7 +88,7 @@ func TestCreateDoesNotOverwriteExistingFiles(t *testing.T) {
 	if err := os.WriteFile(path, originalData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeBootFixture(t, path, "existing metadata")
+	writeBootFixture(t, path, []byte("existing metadata"))
 	if tree, err := Create(path, 128); !errors.Is(err, os.ErrExist) || tree != nil {
 		t.Fatalf("Create = (%v, %v), want (nil, file-exists error)", tree, err)
 	}
@@ -161,7 +161,7 @@ func TestCloseAndOpenPreserveTreePagesAndMetadata(t *testing.T) {
 	if err := tree.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tree.file.Stat(); !errors.Is(err, os.ErrClosed) {
+	if _, err := tree.file.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("tree data file is not closed: %v", err)
 	}
 
@@ -241,16 +241,16 @@ func TestOpenReportsMissingAndMalformedFiles(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
-		boot string
+		boot []byte
 		want error
 	}{
 		{name: "missing boot file", want: os.ErrNotExist},
-		{name: "malformed boot file", boot: "not a boot header"},
-		{name: "missing data file", boot: validBootFixture, want: os.ErrNotExist},
+		{name: "malformed boot file", boot: []byte("not a boot header"), want: ErrNotStupiFile},
+		{name: "missing data file", boot: validBootFixture(), want: os.ErrNotExist},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tree.db")
-			if test.boot != "" {
+			if test.boot != nil {
 				writeBootFixture(t, path, test.boot)
 			}
 			got, err := Open(path)
@@ -267,7 +267,7 @@ func TestOpenReportsMissingAndMalformedFiles(t *testing.T) {
 func TestOpenRejectsPageTooSmallForLeafHeader(t *testing.T) {
 	t.Parallel()
 	file := newTestFile(t)
-	writeBootFixture(t, file.Name(), "STUPI\n1\n28\n0\n1\n1\n0\n")
+	writeBootFixture(t, file.Name(), bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0))
 	tree, err := Open(file.Name())
 	if tree != nil {
 		closeFileOnCleanup(t, tree.file)

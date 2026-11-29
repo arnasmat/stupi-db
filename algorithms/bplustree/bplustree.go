@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 )
 
 const invalidPageId pageId = math.MaxUint64
@@ -14,6 +15,7 @@ const invalidPageId pageId = math.MaxUint64
 type pageId uint64
 
 type BpTree struct {
+	mu         sync.RWMutex
 	file       *os.File
 	level      uint32
 	root       pageId
@@ -119,6 +121,9 @@ func (tree *BpTree) Abort() error {
 }
 
 func (tree *BpTree) Close() error {
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		return err
 	}
@@ -134,15 +139,10 @@ func (tree *BpTree) Close() error {
 	return nil
 }
 
-// todo: impl
-//  get(key), X
-//  delete(key),
-//  put(key, value),
-//  getRange(startKey, endKey),
-//  traverse(startKey, pageSize): cursor,
-//  continue(cursor)`
-
 func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	_, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return nil, false, err
@@ -157,6 +157,9 @@ func (t *BpTree) GetRange(startKey, endKey []byte) ([]Entry, error) {
 	if startAfterEnd {
 		return nil, nil
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
@@ -174,6 +177,9 @@ func (t *BpTree) Traverse(startKey []byte, pageSize int) (*TraversalResult, *Cur
 	if pageSize <= 0 {
 		return nil, nil, ErrInvalidPageSize
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(startKey)
 	if err != nil {
@@ -196,6 +202,9 @@ func (t *BpTree) Continue(cursor *Cursor) (*TraversalResult, *Cursor, error) {
 	if cursor == nil || cursor.PageSize <= 0 {
 		return nil, nil, ErrInvalidCursor
 	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	_, leaf, err := t.findLeaf(cursor.LastReturnedKey)
 	if err != nil {
@@ -254,6 +263,10 @@ func (t *BpTree) Put(key, value []byte) error {
 	if err := t.ValidatePut(key, value); err != nil {
 		return err
 	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	leafId, leaf, err := t.findLeaf(key)
 	if err != nil {
 		return err
@@ -291,6 +304,9 @@ var ErrKeyDoesntExist = errors.New("key does not exist, nothing to delete")
 const minLeafRecords = 2
 
 func (t *BpTree) Delete(key []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	leafId, childIndex, parent, leaf, err := t.findLeafWithParent(key)
 	if err != nil {
 		return err
