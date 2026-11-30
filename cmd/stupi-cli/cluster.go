@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	nodeCount         = 3
+	clusterSize       = 3
 	logFileName       = "wal.db"
 	heartbeatInterval = 50 * time.Millisecond
 )
@@ -34,18 +34,18 @@ type runningCluster struct {
 	heartbeats     sync.WaitGroup
 }
 
-func openCluster(directory string, count int, create bool) (*runningCluster, error) {
+func openCluster(directory string, size int, create bool) (*runningCluster, error) {
 	transport := raft.NewMemoryTransport()
 	cluster := &runningCluster{}
 
-	for id := 1; id <= count; id++ {
+	for id := 1; id <= size; id++ {
 		files, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create)
 		if err != nil {
 			return nil, errors.Join(err, closeAll(cluster.files))
 		}
 		cluster.files = append(cluster.files, files)
 
-		replica, err := replicated.NewReplica(id, peerIDs(id, count), transport, files.store, files.log)
+		replica, err := replicated.NewReplica(id, peerIDs(id, size), transport, files.store, files.log)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("start node %d: %w", id, err), closeAll(cluster.files))
 		}
@@ -99,9 +99,9 @@ func openStore(nodeDirectory string, create bool) (*bplustreestore.Store, error)
 	return bplustreestore.Open(nodeDirectory)
 }
 
-func peerIDs(id, count int) []int {
-	peers := make([]int, 0, count-1)
-	for peerID := 1; peerID <= count; peerID++ {
+func peerIDs(id, size int) []int {
+	peers := make([]int, 0, size-1)
+	for peerID := 1; peerID <= size; peerID++ {
 		if peerID != id {
 			peers = append(peers, peerID)
 		}

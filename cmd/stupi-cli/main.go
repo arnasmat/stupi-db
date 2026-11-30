@@ -20,7 +20,7 @@ func main() {
 
 func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	input := bufio.NewReader(in)
-	cluster, err := openCluster(directory, nodeCount, false)
+	cluster, err := openCluster(directory, clusterSize, false)
 	if errors.Is(err, os.ErrNotExist) && !isFile(directory) {
 		if _, err := fmt.Fprintf(out, "Database %q does not exist. Create it? [y/N] ", directory); err != nil {
 			return err
@@ -33,7 +33,7 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		if answer != "y" && answer != "yes" {
 			return nil
 		}
-		cluster, err = openCluster(directory, nodeCount, true)
+		cluster, err = openCluster(directory, clusterSize, true)
 		if err != nil {
 			return err
 		}

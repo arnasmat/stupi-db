@@ -18,18 +18,18 @@ import (
 
 func TestPeerIDs(t *testing.T) {
 	tests := []struct {
-		id, count int
-		want      []int
+		id, size int
+		want     []int
 	}{
-		{id: 1, count: 3, want: []int{2, 3}},
-		{id: 2, count: 3, want: []int{1, 3}},
-		{id: 3, count: 3, want: []int{1, 2}},
-		{id: 4, count: 5, want: []int{1, 2, 3, 5}},
-		{id: 1, count: 1, want: []int{}},
+		{id: 1, size: 3, want: []int{2, 3}},
+		{id: 2, size: 3, want: []int{1, 3}},
+		{id: 3, size: 3, want: []int{1, 2}},
+		{id: 4, size: 5, want: []int{1, 2, 3, 5}},
+		{id: 1, size: 1, want: []int{}},
 	}
 	for _, tt := range tests {
-		if got := peerIDs(tt.id, tt.count); !slices.Equal(got, tt.want) {
-			t.Errorf("peerIDs(%d, %d) = %v, want %v", tt.id, tt.count, got, tt.want)
+		if got := peerIDs(tt.id, tt.size); !slices.Equal(got, tt.want) {
+			t.Errorf("peerIDs(%d, %d) = %v, want %v", tt.id, tt.size, got, tt.want)
 		}
 	}
 }
@@ -60,9 +60,9 @@ func runSession(t *testing.T, directory, input string) {
 	}
 }
 
-func wantKeysOnEveryNode(t *testing.T, directory string, count int, keys ...string) {
+func wantKeysOnEveryNode(t *testing.T, directory string, size int, keys ...string) {
 	t.Helper()
-	for id := 1; id <= count; id++ {
+	for id := 1; id <= size; id++ {
 		stored := storedKeys(t, directory, id)
 		for _, key := range keys {
 			if !stored[key] {
@@ -77,7 +77,7 @@ func TestEveryNodeHasTheLastWriteAfterQuit(t *testing.T) {
 
 	runSession(t, directory, "yes\nPUT a 1\nPUT b 2\nquit\n")
 
-	wantKeysOnEveryNode(t, directory, nodeCount, "a", "b")
+	wantKeysOnEveryNode(t, directory, clusterSize, "a", "b")
 }
 
 func TestEveryNodeStaysInSyncAcrossRestarts(t *testing.T) {
@@ -86,8 +86,8 @@ func TestEveryNodeStaysInSyncAcrossRestarts(t *testing.T) {
 	runSession(t, directory, "yes\nPUT a 1\nquit\n")
 	runSession(t, directory, "PUT b 2\nDEL a\nquit\n")
 
-	wantKeysOnEveryNode(t, directory, nodeCount, "b")
-	for id := 1; id <= nodeCount; id++ {
+	wantKeysOnEveryNode(t, directory, clusterSize, "b")
+	for id := 1; id <= clusterSize; id++ {
 		if storedKeys(t, directory, id)["a"] {
 			t.Errorf("node %d still has a after DEL a", id)
 		}
