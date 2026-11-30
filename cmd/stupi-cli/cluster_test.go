@@ -60,23 +60,36 @@ func runSession(t *testing.T, directory, input string) {
 	}
 }
 
-func TestRestartDeliversWriteFollowersMissed(t *testing.T) {
+func wantKeysOnEveryNode(t *testing.T, directory string, count int, keys ...string) {
+	t.Helper()
+	for id := 1; id <= count; id++ {
+		stored := storedKeys(t, directory, id)
+		for _, key := range keys {
+			if !stored[key] {
+				t.Errorf("node %d = %v, missing %q", id, stored, key)
+			}
+		}
+	}
+}
+
+func TestEveryNodeHasTheLastWriteAfterQuit(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "stupi.db")
 
 	runSession(t, directory, "yes\nPUT a 1\nPUT b 2\nquit\n")
-	for _, id := range []int{2, 3} {
-		if keys := storedKeys(t, directory, id); !keys["a"] || keys["b"] {
-			t.Fatalf("node %d after first session = %v, want a only (b not applied yet)", id, keys)
-		}
-	}
 
-	runSession(t, directory, "PUT c 3\nPUT d 4\nquit\n")
+	wantKeysOnEveryNode(t, directory, nodeCount, "a", "b")
+}
+
+func TestEveryNodeStaysInSyncAcrossRestarts(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "stupi.db")
+
+	runSession(t, directory, "yes\nPUT a 1\nquit\n")
+	runSession(t, directory, "PUT b 2\nDEL a\nquit\n")
+
+	wantKeysOnEveryNode(t, directory, nodeCount, "b")
 	for id := 1; id <= nodeCount; id++ {
-		keys := storedKeys(t, directory, id)
-		for _, key := range []string{"a", "b", "c"} {
-			if !keys[key] {
-				t.Errorf("node %d after restart = %v, missing %q", id, keys, key)
-			}
+		if storedKeys(t, directory, id)["a"] {
+			t.Errorf("node %d still has a after DEL a", id)
 		}
 	}
 }
@@ -111,28 +124,26 @@ func TestRaftLogIsTheOnlyLogOnDisk(t *testing.T) {
 
 func TestOpenClusterWorksForAnyClusterSize(t *testing.T) {
 	const size = 5
-	leader, files, err := openCluster(t.TempDir(), size, true)
+	directory := t.TempDir()
+	cluster, err := openCluster(directory, size, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = closeAll(files) })
-	if len(files) != size {
-		t.Fatalf("opened files for %d nodes, want %d", len(files), size)
+	if len(cluster.nodes) != size {
+		t.Fatalf("started %d nodes, want %d", len(cluster.nodes), size)
 	}
 
-	if err := leader.Put([]byte("a"), []byte("1")); err != nil {
+	if err := cluster.leader.Put([]byte("a"), []byte("1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := leader.Put([]byte("b"), []byte("2")); err != nil {
+	if err := cluster.leader.Put([]byte("b"), []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.close(); err != nil {
 		t.Fatal(err)
 	}
 
-	for index, node := range files {
-		value, found, err := node.store.Get([]byte("a"))
-		if err != nil || !found || !bytes.Equal(value, []byte("1")) {
-			t.Errorf("node %d Get(a) = (%q, %v, %v), want \"1\"", index+1, value, found, err)
-		}
-	}
+	wantKeysOnEveryNode(t, directory, size, "a", "b")
 }
 
 func TestOpenClusterClosesOpenedReplicasWhenOneFails(t *testing.T) {
@@ -145,7 +156,7 @@ func TestOpenClusterClosesOpenedReplicasWhenOneFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := openCluster(directory, 3, false); !errors.Is(err, os.ErrNotExist) {
+	if _, err := openCluster(directory, 3, false); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("openCluster err = %v, want os.ErrNotExist for the missing node2", err)
 	}
 	if err := os.RemoveAll(directory); err != nil {

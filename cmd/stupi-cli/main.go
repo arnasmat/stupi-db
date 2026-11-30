@@ -20,7 +20,7 @@ func main() {
 
 func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	input := bufio.NewReader(in)
-	leader, files, err := openCluster(directory, nodeCount, false)
+	cluster, err := openCluster(directory, nodeCount, false)
 	if errors.Is(err, os.ErrNotExist) && !isFile(directory) {
 		if _, err := fmt.Fprintf(out, "Database %q does not exist. Create it? [y/N] ", directory); err != nil {
 			return err
@@ -33,7 +33,7 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		if answer != "y" && answer != "yes" {
 			return nil
 		}
-		leader, files, err = openCluster(directory, nodeCount, true)
+		cluster, err = openCluster(directory, nodeCount, true)
 		if err != nil {
 			return err
 		}
@@ -41,10 +41,10 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, closeAll(files))
+		err = errors.Join(err, cluster.close())
 	}()
 
-	return runREPL(input, out, query.NewEngine(leader), "db> ")
+	return runREPL(input, out, query.NewEngine(cluster.leader), "db> ")
 }
 
 func isFile(path string) bool {

@@ -176,8 +176,8 @@ func TestProposeCommitsAndFollowersApplyOnNextMessage(t *testing.T) {
 		}
 	}
 
-	if err := leader.replicateAndCommit(); err != nil {
-		t.Fatalf("replicateAndCommit: %v", err)
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
 	}
 	for _, id := range []int{2, 3} {
 		if got := cluster.machines[id].applied; !slices.Equal(got, []uint64{1}) {
@@ -262,8 +262,8 @@ func TestDisconnectedFollowerCatchesUp(t *testing.T) {
 	if got, want := logOf(cluster.nodes[3]), logOf(leader); !slices.Equal(got, want) {
 		t.Fatalf("node 3 log = %v, want %v", got, want)
 	}
-	if err := leader.replicateAndCommit(); err != nil {
-		t.Fatalf("replicateAndCommit: %v", err)
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
 	}
 	if got := cluster.machines[3].applied; !slices.Equal(got, []uint64{1, 2, 3, 4}) {
 		t.Fatalf("node 3 applied %v, want [1 2 3 4]", got)
@@ -316,8 +316,8 @@ func TestOldTermEntryIsNotCommittedByCounting(t *testing.T) {
 	}
 	leader := cluster.electLeader(1, 2)
 
-	if err := leader.replicateAndCommit(); err != nil {
-		t.Fatalf("replicateAndCommit: %v", err)
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
 	}
 	if leader.matchIndex[2] != 1 || leader.matchIndex[3] != 1 {
 		t.Fatalf("matchIndex = %v, want every follower at 1", leader.matchIndex)
@@ -362,7 +362,9 @@ func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	leader.currentTerm = 1
 	leader.BecomeLeader()
 
+	leader.mu.Lock()
 	leader.replicateTo(2)
+	leader.mu.Unlock()
 
 	if counter.calls != 2 {
 		t.Fatalf("sent %d messages, want 2 (LastIndex hint should skip stepping back one by one)", counter.calls)
@@ -518,8 +520,8 @@ func TestFollowerApplyErrorDoesNotRejectEntries(t *testing.T) {
 	}
 
 	cluster.machines[2].failWith = nil
-	if err := leader.replicateAndCommit(); err != nil {
-		t.Fatalf("replicateAndCommit: %v", err)
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
 	}
 	if got := cluster.machines[2].applied; !slices.Equal(got, []uint64{1, 2}) {
 		t.Fatalf("node 2 applied %v, want [1 2]", got)

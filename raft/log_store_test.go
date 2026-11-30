@@ -144,7 +144,7 @@ func TestRestartedClusterDeliversWritesFollowersMissed(t *testing.T) {
 	leader = cluster.nodes[1]
 	leader.BecomeLeader()
 	mustPropose(t, leader, "c")
-	if err := leader.replicateAndCommit(); err != nil {
+	if err := leader.Heartbeat(); err != nil {
 		t.Fatal(err)
 	}
 

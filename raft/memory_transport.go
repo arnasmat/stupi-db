@@ -1,9 +1,13 @@
 // Temporary memory transport implementation for testing concepts; will be implemented by https transport later
 package raft
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 type MemoryTransport struct {
+	mu           sync.RWMutex
 	nodes        map[int]*Node
 	disconnected map[int]bool
 }
@@ -16,24 +20,40 @@ func NewMemoryTransport() *MemoryTransport {
 }
 
 func (t *MemoryTransport) Register(node *Node) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.nodes[node.id] = node
 }
 
 func (t *MemoryTransport) Disconnect(id int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.disconnected[id] = true
 }
 
 func (t *MemoryTransport) Reconnect(id int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	delete(t.disconnected, id)
 }
 
 func (t *MemoryTransport) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
-	if t.disconnected[peerID] || t.disconnected[req.LeaderID] {
-		return AppendEntriesResponse{}, fmt.Errorf("%w: %d -> %d", ErrUnreachable, req.LeaderID, peerID)
+	peer, err := t.reachablePeer(peerID, req.LeaderID)
+	if err != nil {
+		return AppendEntriesResponse{}, err
+	}
+	return peer.HandleAppendEntries(req), nil
+}
+
+func (t *MemoryTransport) reachablePeer(peerID, senderID int) (*Node, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.disconnected[peerID] || t.disconnected[senderID] {
+		return nil, fmt.Errorf("%w: %d -> %d", ErrUnreachable, senderID, peerID)
 	}
 	peer, ok := t.nodes[peerID]
 	if !ok {
-		return AppendEntriesResponse{}, fmt.Errorf("%w: unknown node %d", ErrUnreachable, peerID)
+		return nil, fmt.Errorf("%w: unknown node %d", ErrUnreachable, peerID)
 	}
-	return peer.HandleAppendEntries(req), nil
+	return peer, nil
 }

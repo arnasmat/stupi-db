@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/arnasmat/stupi-db/bplustreestore"
 	"github.com/arnasmat/stupi-db/raft"
@@ -12,8 +15,9 @@ import (
 )
 
 const (
-	nodeCount   = 3
-	logFileName = "wal.db"
+	nodeCount         = 3
+	logFileName       = "wal.db"
+	heartbeatInterval = 50 * time.Millisecond
 )
 
 type nodeFiles struct {
@@ -21,30 +25,59 @@ type nodeFiles struct {
 	log   *wal.WAL
 }
 
-func openCluster(directory string, count int, create bool) (*replicated.Replica, []nodeFiles, error) {
+type runningCluster struct {
+	leader *replicated.Replica
+	nodes  []*raft.Node
+	files  []nodeFiles
+
+	stopHeartbeats context.CancelFunc
+	heartbeats     sync.WaitGroup
+}
+
+func openCluster(directory string, count int, create bool) (*runningCluster, error) {
 	transport := raft.NewMemoryTransport()
-	files := make([]nodeFiles, 0, count)
-	var leader *replicated.Replica
+	cluster := &runningCluster{}
 
 	for id := 1; id <= count; id++ {
-		node, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create)
+		files, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create)
 		if err != nil {
-			return nil, nil, errors.Join(err, closeAll(files))
+			return nil, errors.Join(err, closeAll(cluster.files))
 		}
-		files = append(files, node)
+		cluster.files = append(cluster.files, files)
 
-		replica, err := replicated.NewReplica(id, peerIDs(id, count), transport, node.store, node.log)
+		replica, err := replicated.NewReplica(id, peerIDs(id, count), transport, files.store, files.log)
 		if err != nil {
-			return nil, nil, errors.Join(fmt.Errorf("start node %d: %w", id, err), closeAll(files))
+			return nil, errors.Join(fmt.Errorf("start node %d: %w", id, err), closeAll(cluster.files))
 		}
 		transport.Register(replica.Node())
-		if leader == nil {
-			leader = replica
+		cluster.nodes = append(cluster.nodes, replica.Node())
+		if cluster.leader == nil {
+			cluster.leader = replica
 		}
 	}
 
-	leader.Node().BecomeLeader()
-	return leader, files, nil
+	cluster.leader.Node().BecomeLeader()
+	cluster.startHeartbeats(heartbeatInterval)
+	return cluster, nil
+}
+
+func (cluster *runningCluster) startHeartbeats(interval time.Duration) {
+	ctx, stop := context.WithCancel(context.Background())
+	cluster.stopHeartbeats = stop
+	for _, node := range cluster.nodes {
+		cluster.heartbeats.Go(func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			node.Run(ctx, ticker.C)
+		})
+	}
+}
+
+func (cluster *runningCluster) close() error {
+	cluster.stopHeartbeats()
+	cluster.heartbeats.Wait()
+	finalHeartbeatErr := cluster.leader.Node().Heartbeat()
+	return errors.Join(finalHeartbeatErr, closeAll(cluster.files))
 }
 
 func openNodeFiles(nodeDirectory string, create bool) (nodeFiles, error) {
