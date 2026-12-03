@@ -34,9 +34,15 @@ type Node struct {
 	id          int
 	role        role
 	currentTerm uint64
+	votedFor    int
+	leaderID    int
 	log         []wal.Entry
 	commitIndex uint64
 	lastApplied uint64
+
+	ticksSinceHeard     int
+	electionTimeout     int
+	ticksSinceHeartbeat int
 
 	waitingProposals map[uint64]*proposalResult
 
@@ -44,6 +50,7 @@ type Node struct {
 	transport    Transport
 	stateMachine StateMachine
 	logStore     LogStore
+	termStore    TermStore
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
@@ -63,10 +70,14 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore) (*Node, error) {
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
 		return nil, fmt.Errorf("raft: load log: %w", err)
+	}
+	storedTerm, storedVote, err := termStore.Load()
+	if err != nil {
+		return nil, fmt.Errorf("raft: load term: %w", err)
 	}
 	node := &Node{
 		id:           id,
@@ -76,20 +87,31 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 		transport:    transport,
 		stateMachine: stateMachine,
 		logStore:     logStore,
+		termStore:    termStore,
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
 
 		waitingProposals: make(map[uint64]*proposalResult),
 	}
-	node.currentTerm, _ = node.termAt(node.lastIndex())
+	lastLogTerm, _ := node.termAt(node.lastIndex())
+	node.currentTerm = max(storedTerm, lastLogTerm)
+	if storedTerm == node.currentTerm {
+		node.votedFor = storedVote
+	}
+	node.resetElectionTimer()
 	return node, nil
 }
 
 func (node *Node) BecomeLeader() {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	node.becomeLeader()
+}
 
+func (node *Node) becomeLeader() {
 	node.role = leader
+	node.leaderID = node.id
+	node.ticksSinceHeartbeat = 0
 	for _, peerID := range node.peerIDs {
 		node.nextIndex[peerID] = node.lastIndex() + 1
 		node.matchIndex[peerID] = 0
@@ -104,6 +126,10 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 		return node.reply(false)
 	}
 	node.adoptNewerTerm(req.Term)
+	if req.Term != node.currentTerm {
+		return node.reply(false)
+	}
+	node.followLeader(req.LeaderID)
 
 	if !node.hasEntry(req.PrevLogIndex, req.PrevLogTerm) {
 		return node.reply(false)
@@ -129,9 +155,30 @@ func (node *Node) adoptNewerTerm(term uint64) bool {
 	if term <= node.currentTerm {
 		return false
 	}
-	node.currentTerm = term
 	node.role = follower
+	node.leaderID = nobody
+	if err := node.saveTermAndVote(term, nobody); err != nil {
+		log.Printf("raft: node %d: %v", node.id, err)
+	}
 	return true
+}
+
+func (node *Node) saveTermAndVote(term uint64, votedFor int) error {
+	if term == node.currentTerm && votedFor == node.votedFor {
+		return nil
+	}
+	if err := node.termStore.Save(term, votedFor); err != nil {
+		return fmt.Errorf("raft: save term %d: %w", term, err)
+	}
+	node.currentTerm = term
+	node.votedFor = votedFor
+	return nil
+}
+
+func (node *Node) followLeader(leaderID int) {
+	node.role = follower
+	node.leaderID = leaderID
+	node.resetElectionTimer()
 }
 
 func (node *Node) hasEntry(index, term uint64) bool {
@@ -225,11 +272,30 @@ func (node *Node) Run(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			if err := node.Heartbeat(); err != nil {
-				log.Printf("raft: node %d: heartbeat: %v", node.id, err)
+			if err := node.tick(); err != nil {
+				log.Printf("raft: node %d: %v", node.id, err)
 			}
 		}
 	}
+}
+
+func (node *Node) tick() error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if node.role == leader {
+		node.ticksSinceHeartbeat++
+		if node.ticksSinceHeartbeat < heartbeatTicks {
+			return nil
+		}
+		node.ticksSinceHeartbeat = 0
+		return node.replicateAndCommit()
+	}
+	node.ticksSinceHeard++
+	if node.ticksSinceHeard < node.electionTimeout {
+		return nil
+	}
+	return node.startElection()
 }
 
 func (node *Node) replicateAndCommit() error {
@@ -257,10 +323,7 @@ func (node *Node) replicateTo(peerID int) {
 		if err != nil {
 			return
 		}
-		if node.adoptNewerTerm(resp.Term) {
-			return
-		}
-		if node.role != leader || node.currentTerm != term {
+		if node.adoptNewerTerm(resp.Term) || node.role != leader || node.currentTerm != term {
 			return
 		}
 		if resp.Success {
@@ -320,6 +383,10 @@ func (node *Node) isOnMajority(index uint64) bool {
 			count++
 		}
 	}
+	return node.isMajority(count)
+}
+
+func (node *Node) isMajority(count int) bool {
 	clusterSize := len(node.peerIDs) + 1
 	return count > clusterSize/2
 }

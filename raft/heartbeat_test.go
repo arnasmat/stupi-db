@@ -54,7 +54,7 @@ func TestHeartbeatCatchesUpReconnectedFollower(t *testing.T) {
 func TestHeartbeatOnFollowerSendsNothing(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	follower := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore()))
+	follower := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
 
 	if err := follower.Heartbeat(); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,9 @@ func TestRunHeartbeatsOnTickAndStopsOnCancel(t *testing.T) {
 		close(stopped)
 	}()
 
-	ticks <- time.Now()
+	for range heartbeatTicks {
+		ticks <- time.Now()
+	}
 	cancel()
 	select {
 	case <-stopped:
@@ -87,7 +89,7 @@ func TestRunHeartbeatsOnTickAndStopsOnCancel(t *testing.T) {
 
 	for _, id := range []int{2, 3} {
 		if got := cluster.machines[id].applied; !slices.Equal(got, []uint64{1}) {
-			t.Fatalf("node %d applied %v after one tick, want [1]", id, got)
+			t.Fatalf("node %d applied %v after one heartbeat interval, want [1]", id, got)
 		}
 	}
 }
@@ -183,6 +185,10 @@ func (transport *newerLeaderDuringSendTransport) AppendEntries(peerID int, req A
 	return AppendEntriesResponse{}, ErrUnreachable
 }
 
+func (transport *newerLeaderDuringSendTransport) RequestVote(int, RequestVoteRequest) (RequestVoteResponse, error) {
+	return RequestVoteResponse{}, ErrUnreachable
+}
+
 func TestProposeDoesNotReportSuccessWhenANewerLeaderReplacedTheEntry(t *testing.T) {
 	transport := &newerLeaderDuringSendTransport{
 		stepDownOn: 2,
@@ -194,7 +200,7 @@ func TestProposeDoesNotReportSuccessWhenANewerLeaderReplacedTheEntry(t *testing.
 		},
 	}
 	machine := newFakeStateMachine()
-	node := mustNode(NewNode(1, []int{2, 3}, transport, machine, newFakeLogStore()))
+	node := mustNode(NewNode(1, []int{2, 3}, transport, machine, newFakeLogStore(), newFakeTermStore()))
 	transport.node = node
 	node.currentTerm = 1
 	node.BecomeLeader()
@@ -222,7 +228,7 @@ func TestDeposedLeaderDoesNotCommitFromOldProgress(t *testing.T) {
 	machine := newFakeStateMachine()
 	store := newFakeLogStore()
 	store.entries = logWithTerms(1, 1)
-	node := mustNode(NewNode(1, []int{2, 3, 4, 5}, transport, machine, store))
+	node := mustNode(NewNode(1, []int{2, 3, 4, 5}, transport, machine, store, newFakeTermStore()))
 	transport.node = node
 	node.BecomeLeader()
 
@@ -245,14 +251,19 @@ func (transport *callsBackTransport) AppendEntries(peerID int, req AppendEntries
 	return transport.inner.AppendEntries(peerID, req)
 }
 
+func (transport *callsBackTransport) RequestVote(peerID int, req RequestVoteRequest) (RequestVoteResponse, error) {
+	return transport.inner.RequestVote(peerID, req)
+}
+
 func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {
 	memory := NewMemoryTransport()
 	callsBack := &callsBackTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, callsBack, newFakeStateMachine(), newFakeLogStore()))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore()))
+	leader := mustNode(NewNode(1, []int{2}, callsBack, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
+	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
 	callsBack.leader = leader
 	memory.Register(leader)
 	memory.Register(follower)
+	leader.currentTerm = 1
 	leader.BecomeLeader()
 
 	done := make(chan error, 1)
@@ -272,7 +283,7 @@ func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {
 }
 
 func TestFollowerKeepsNewerEntriesWhenAnOlderRequestArrivesLate(t *testing.T) {
-	follower := mustNode(NewNode(2, []int{1}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore()))
+	follower := mustNode(NewNode(2, []int{1}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
 	longer := AppendEntriesRequest{Term: 1, LeaderID: 1, Entries: logWithTerms(1, 1)}
 	shorter := AppendEntriesRequest{Term: 1, LeaderID: 1, Entries: logWithTerms(1)}
 

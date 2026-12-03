@@ -9,8 +9,8 @@ import (
 
 func TestMemoryTransport(t *testing.T) {
 	transport := NewMemoryTransport()
-	transport.Register(mustNode(NewNode(1, []int{2}, transport, newFakeStateMachine(), newFakeLogStore())))
-	transport.Register(mustNode(NewNode(2, []int{1}, transport, newFakeStateMachine(), newFakeLogStore())))
+	transport.Register(mustNode(NewNode(1, []int{2}, transport, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore())))
+	transport.Register(mustNode(NewNode(2, []int{1}, transport, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore())))
 	fromNode1 := AppendEntriesRequest{Term: 1, LeaderID: 1}
 
 	if _, err := transport.AppendEntries(2, fromNode1); err != nil {

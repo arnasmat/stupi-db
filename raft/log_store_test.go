@@ -108,7 +108,7 @@ func TestNodeStartsWithTermOfLastStoredEntry(t *testing.T) {
 	store := newFakeLogStore()
 	store.entries = logWithTerms(1, 1, 4)
 
-	node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), store))
+	node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore()))
 
 	if node.currentTerm != 4 {
 		t.Fatalf("currentTerm = %d, want 4", node.currentTerm)
@@ -122,7 +122,7 @@ func TestNewNodeFailsWhenLogCannotBeLoaded(t *testing.T) {
 	store := newFakeLogStore()
 	store.failWith = errDiskFull
 
-	if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store); !errors.Is(err, errDiskFull) {
+	if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore()); !errors.Is(err, errDiskFull) {
 		t.Fatalf("NewNode err = %v, want errDiskFull", err)
 	}
 }

@@ -31,7 +31,7 @@ func newTestReplicas(t *testing.T) []*Replica {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		replica, err := NewReplica(id, peers[id], transport, store, log)
+		replica, err := NewReplica(id, peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 		if err != nil {
 			t.Fatal(err)
 		}
