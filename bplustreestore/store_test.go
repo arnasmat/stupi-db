@@ -286,6 +286,23 @@ func TestApplyUnknownTypeKeepsDatabaseUsable(t *testing.T) {
 	mustApply(t, d, putEntry("a", "1"))
 }
 
+func TestApplyNoopChangesNothing(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	mustApply(t, d, putEntry("a", "1"))
+
+	if existed := mustApply(t, d, wal.Entry{Index: 2, Type: wal.EntryNoop}); existed {
+		t.Fatal("no-op reported an existing key")
+	}
+	entries, err := d.GetRange(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || string(entries[0].Key) != "a" {
+		t.Fatalf("entries after no-op = %v, want only a", entries)
+	}
+}
+
 // --- Persistence ---
 
 func TestReopenAfterClose(t *testing.T) {

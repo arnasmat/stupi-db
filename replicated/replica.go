@@ -20,8 +20,8 @@ type Replica struct {
 	store readOnlyStore
 }
 
-func NewReplica(id int, peerIDs []int, transport raft.Transport, store *bplustreestore.Store, logStore raft.LogStore) (*Replica, error) {
-	node, err := raft.NewNode(id, peerIDs, transport, store, logStore)
+func NewReplica(id int, peerIDs []int, transport raft.Transport, store *bplustreestore.Store, logStore raft.LogStore, termStore raft.TermStore) (*Replica, error) {
+	node, err := raft.NewNode(id, peerIDs, transport, store, logStore, termStore)
 	if err != nil {
 		return nil, err
 	}

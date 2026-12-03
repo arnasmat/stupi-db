@@ -15,14 +15,16 @@ import (
 )
 
 const (
-	clusterSize       = 3
-	logFileName       = "wal.db"
-	heartbeatInterval = 50 * time.Millisecond
+	clusterSize  = 3
+	logFileName  = "wal.db"
+	termFileName = "term.db"
+	tickInterval = 10 * time.Millisecond
 )
 
 type nodeFiles struct {
 	store *bplustreestore.Store
 	log   *wal.WAL
+	terms *raft.FileTermStore
 }
 
 type runningCluster struct {
@@ -30,8 +32,8 @@ type runningCluster struct {
 	nodes  []*raft.Node
 	files  []nodeFiles
 
-	stopHeartbeats context.CancelFunc
-	heartbeats     sync.WaitGroup
+	stopTicking context.CancelFunc
+	tickLoops   sync.WaitGroup
 }
 
 func openCluster(directory string, size int, create bool) (*runningCluster, error) {
@@ -45,7 +47,7 @@ func openCluster(directory string, size int, create bool) (*runningCluster, erro
 		}
 		cluster.files = append(cluster.files, files)
 
-		replica, err := replicated.NewReplica(id, peerIDs(id, size), transport, files.store, files.log)
+		replica, err := replicated.NewReplica(id, peerIDs(id, size), transport, files.store, files.log, files.terms)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("start node %d: %w", id, err), closeAll(cluster.files))
 		}
@@ -57,15 +59,15 @@ func openCluster(directory string, size int, create bool) (*runningCluster, erro
 	}
 
 	cluster.leader.Node().BecomeLeader()
-	cluster.startHeartbeats(heartbeatInterval)
+	cluster.startTicking(tickInterval)
 	return cluster, nil
 }
 
-func (cluster *runningCluster) startHeartbeats(interval time.Duration) {
+func (cluster *runningCluster) startTicking(interval time.Duration) {
 	ctx, stop := context.WithCancel(context.Background())
-	cluster.stopHeartbeats = stop
+	cluster.stopTicking = stop
 	for _, node := range cluster.nodes {
-		cluster.heartbeats.Go(func() {
+		cluster.tickLoops.Go(func() {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			node.Run(ctx, ticker.C)
@@ -74,8 +76,8 @@ func (cluster *runningCluster) startHeartbeats(interval time.Duration) {
 }
 
 func (cluster *runningCluster) close() error {
-	cluster.stopHeartbeats()
-	cluster.heartbeats.Wait()
+	cluster.stopTicking()
+	cluster.tickLoops.Wait()
 	finalHeartbeatErr := cluster.leader.Node().Heartbeat()
 	return errors.Join(finalHeartbeatErr, closeAll(cluster.files))
 }
@@ -89,7 +91,8 @@ func openNodeFiles(nodeDirectory string, create bool) (nodeFiles, error) {
 	if err != nil {
 		return nodeFiles{}, errors.Join(err, store.Close())
 	}
-	return nodeFiles{store: store, log: log}, nil
+	terms := raft.NewFileTermStore(filepath.Join(nodeDirectory, termFileName))
+	return nodeFiles{store: store, log: log, terms: terms}, nil
 }
 
 func openStore(nodeDirectory string, create bool) (*bplustreestore.Store, error) {
