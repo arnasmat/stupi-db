@@ -14,15 +14,49 @@ import (
 // todo: config file locationa cj turetu managint db, ne jis pats save? kzn
 const configFileName = "stupi.conf"
 
-type setHandler func(value string) error
-type getHandler func() (string, error)
+type (
+	setHandler func(value string) error
+	getHandler func() (string, error)
+)
+
+type Stage uint8
+
+const (
+	StageBeforeCreate Stage = iota + 1
+	StageOnOpen
+	StageWhileRunning
+)
 
 type Setting struct {
 	name          string
 	defaultValue  string
 	documentation string
+	Stage         Stage
 	Get           getHandler
-	Set           setHandler
+	set           setHandler
+}
+
+func (s Setting) Set(value string) error {
+	if s.Stage != StageWhileRunning {
+		return fmt.Errorf("%s can only be configured %s", s.name, s.Stage)
+	}
+	if s.set == nil {
+		return fmt.Errorf("%s cannot be configured", s.name)
+	}
+	return s.set(value)
+}
+
+func (stage Stage) String() string {
+	switch stage {
+	case StageBeforeCreate:
+		return "before database creation"
+	case StageOnOpen:
+		return "when the database opens"
+	case StageWhileRunning:
+		return "while the database is running"
+	default:
+		return "idk bruh we forgot to add a stage for htis lmao"
+	}
 }
 
 func Settings() map[string]Setting {
@@ -42,7 +76,7 @@ func Settings() map[string]Setting {
 const pageSize = "PAGESIZE"
 
 func pageSizeSetting() Setting {
-	return Setting{name: pageSize, defaultValue: "8192", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Get: getPageSize, Set: setPageSize}
+	return Setting{name: pageSize, defaultValue: "8192", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Stage: StageBeforeCreate, Get: getPageSize, set: setPageSize}
 }
 
 func getPageSize() (string, error) {
