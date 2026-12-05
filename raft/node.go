@@ -2,10 +2,13 @@ package raft
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/arnasmat/stupi-db/wal"
 )
@@ -19,7 +22,15 @@ type StateMachine interface {
 	Apply(entry wal.Entry) (existed bool, err error)
 }
 
+type LogStore interface {
+	Entries() ([]wal.Entry, error)
+	Append(entry wal.Entry) error
+	TruncateAfter(index uint64) error
+}
+
 type Node struct {
+	mu sync.Mutex
+
 	id          int
 	role        role
 	currentTerm uint64
@@ -27,14 +38,21 @@ type Node struct {
 	commitIndex uint64
 	lastApplied uint64
 
-	lastApplyExisted bool
+	waitingProposals map[uint64]*proposalResult
 
 	peerIDs      []int
 	transport    Transport
 	stateMachine StateMachine
+	logStore     LogStore
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
+}
+
+type proposalResult struct {
+	term    uint64
+	applied bool
+	existed bool
 }
 
 type role int
@@ -45,19 +63,32 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine) *Node {
-	return &Node{
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore) (*Node, error) {
+	storedEntries, err := logStore.Entries()
+	if err != nil {
+		return nil, fmt.Errorf("raft: load log: %w", err)
+	}
+	node := &Node{
 		id:           id,
 		role:         follower,
+		log:          storedEntries,
 		peerIDs:      slices.Clone(peerIDs),
 		transport:    transport,
 		stateMachine: stateMachine,
+		logStore:     logStore,
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
+
+		waitingProposals: make(map[uint64]*proposalResult),
 	}
+	node.currentTerm, _ = node.termAt(node.lastIndex())
+	return node, nil
 }
 
 func (node *Node) BecomeLeader() {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
 	node.role = leader
 	for _, peerID := range node.peerIDs {
 		node.nextIndex[peerID] = node.lastIndex() + 1
@@ -66,6 +97,9 @@ func (node *Node) BecomeLeader() {
 }
 
 func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesResponse {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
 	if node.isFromOutdatedLeader(req.Term) {
 		return node.reply(false)
 	}
@@ -75,7 +109,10 @@ func (node *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRes
 		return node.reply(false)
 	}
 
-	node.mergeEntries(req.Entries)
+	if err := node.mergeEntries(req.Entries); err != nil {
+		log.Printf("raft: node %d: %v", node.id, err)
+		return node.reply(false)
+	}
 	node.followLeaderCommit(req.LeaderCommit, req.PrevLogIndex+uint64(len(req.Entries)))
 
 	if err := node.applyCommitted(); err != nil {
@@ -102,17 +139,26 @@ func (node *Node) hasEntry(index, term uint64) bool {
 	return ok && existingTerm == term
 }
 
-func (node *Node) mergeEntries(entries []wal.Entry) {
+func (node *Node) mergeEntries(entries []wal.Entry) error {
 	for i, entry := range entries {
 		if node.hasEntry(entry.Index, entry.Term) {
 			continue
 		}
 		if entry.Index <= node.lastIndex() {
+			if err := node.logStore.TruncateAfter(entry.Index - 1); err != nil {
+				return fmt.Errorf("raft: truncate log after %d: %w", entry.Index-1, err)
+			}
 			node.log = node.log[:entry.Index-1]
 		}
-		node.log = append(node.log, entries[i:]...)
-		return
+		for _, newEntry := range entries[i:] {
+			if err := node.logStore.Append(newEntry); err != nil {
+				return fmt.Errorf("raft: store entry %d: %w", newEntry.Index, err)
+			}
+			node.log = append(node.log, newEntry)
+		}
+		return nil
 	}
+	return nil
 }
 
 func (node *Node) followLeaderCommit(leaderCommit, lastNewIndex uint64) {
@@ -124,6 +170,9 @@ func (node *Node) reply(success bool) AppendEntriesResponse {
 }
 
 func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed bool, err error) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
 	if node.role != leader {
 		return false, ErrNotLeader
 	}
@@ -135,19 +184,52 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 		Key:   bytes.Clone(key),
 		Value: bytes.Clone(value),
 	}
+	if err := node.logStore.Append(entry); err != nil {
+		return false, fmt.Errorf("raft: store entry %d: %w", entry.Index, err)
+	}
 	node.log = append(node.log, entry)
+
+	result := &proposalResult{term: entry.Term}
+	node.waitingProposals[entry.Index] = result
+	defer delete(node.waitingProposals, entry.Index)
 
 	if err := node.replicateAndCommit(); err != nil {
 		return false, err
 	}
 
+	if result.applied {
+		return result.existed, nil
+	}
 	if node.role != leader {
 		return false, ErrNotLeader
 	}
 	if node.commitIndex < entry.Index {
 		return false, ErrNotConfirmedByMajority
 	}
-	return node.lastApplyExisted, nil
+	return false, fmt.Errorf("raft: entry %d committed but not applied yet", entry.Index)
+}
+
+func (node *Node) Heartbeat() error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if node.role != leader {
+		return nil
+	}
+	return node.replicateAndCommit()
+}
+
+func (node *Node) Run(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			if err := node.Heartbeat(); err != nil {
+				log.Printf("raft: node %d: heartbeat: %v", node.id, err)
+			}
+		}
+	}
 }
 
 func (node *Node) replicateAndCommit() error {
@@ -157,19 +239,28 @@ func (node *Node) replicateAndCommit() error {
 		}
 		node.replicateTo(peerID)
 	}
-	node.commitFromMajority()
+	if node.role == leader {
+		node.commitFromMajority()
+	}
 	return node.applyCommitted()
 }
 
 func (node *Node) replicateTo(peerID int) {
+	term := node.currentTerm
 	for {
 		req := node.requestFor(peerID)
 
+		node.mu.Unlock()
 		resp, err := node.transport.AppendEntries(peerID, req)
+		node.mu.Lock()
+
 		if err != nil {
 			return
 		}
 		if node.adoptNewerTerm(resp.Term) {
+			return
+		}
+		if node.role != leader || node.currentTerm != term {
 			return
 		}
 		if resp.Success {
@@ -196,16 +287,17 @@ func (node *Node) requestFor(peerID int) AppendEntriesRequest {
 }
 
 func (node *Node) recordMatch(peerID int, index uint64) {
-	node.matchIndex[peerID] = index
-	node.nextIndex[peerID] = index + 1
+	node.matchIndex[peerID] = max(node.matchIndex[peerID], index)
+	node.nextIndex[peerID] = max(node.nextIndex[peerID], index+1)
 }
 
 func (node *Node) moveNextIndexBack(peerID int, peerLastIndex uint64) bool {
 	next := node.nextIndex[peerID]
-	if next == 1 {
+	lowest := node.matchIndex[peerID] + 1
+	if next <= lowest {
 		return false
 	}
-	node.nextIndex[peerID] = max(1, min(next-1, peerLastIndex+1))
+	node.nextIndex[peerID] = max(lowest, min(next-1, peerLastIndex+1))
 	return true
 }
 
@@ -239,7 +331,10 @@ func (node *Node) applyCommitted() error {
 		if err != nil {
 			return fmt.Errorf("raft: apply entry %d: %w", entry.Index, err)
 		}
-		node.lastApplyExisted = existed
+		if result, waiting := node.waitingProposals[entry.Index]; waiting && result.term == entry.Term {
+			result.applied = true
+			result.existed = existed
+		}
 		node.lastApplied++
 	}
 	return nil

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/arnasmat/stupi-db/db"
+	"github.com/arnasmat/stupi-db/bplustreestore"
 )
 
 func TestEngineCommands(t *testing.T) {
@@ -70,8 +70,8 @@ func TestEngineErrors(t *testing.T) {
 }
 
 func TestEngineWrapsStorageErrors(t *testing.T) {
-	engine, database := newCommandTestEngine(t)
-	if err := database.Close(); err != nil {
+	engine, store := newCommandTestEngine(t)
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -86,8 +86,8 @@ func TestEngineWrapsStorageErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		_, err := engine.Execute(tt.line)
-		if !errors.Is(err, db.ErrClosed) {
-			t.Fatalf("Execute(%q) error = %v, want db.ErrClosed", tt.line, err)
+		if !errors.Is(err, bplustreestore.ErrClosed) {
+			t.Fatalf("Execute(%q) error = %v, want bplustreestore.ErrClosed", tt.line, err)
 		}
 		if !strings.HasPrefix(err.Error(), tt.wantPrefix) {
 			t.Fatalf("Execute(%q) error = %q, want prefix %q", tt.line, err, tt.wantPrefix)
