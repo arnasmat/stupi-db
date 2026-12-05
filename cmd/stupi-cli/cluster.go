@@ -35,6 +35,7 @@ type runningCluster struct {
 	transport *raft.MemoryTransport
 	replicas  []*replicated.Replica
 	files     []nodeFiles
+	nextRead  int
 
 	stopTicking context.CancelFunc
 	tickLoops   sync.WaitGroup
@@ -109,36 +110,26 @@ func (cluster *runningCluster) newestLeader() *replicated.Replica {
 	return newest
 }
 
+func (cluster *runningCluster) anyReplica() *replicated.Replica {
+	replica := cluster.replicas[cluster.nextRead]
+	cluster.nextRead = (cluster.nextRead + 1) % len(cluster.replicas)
+	return replica
+}
+
 func (cluster *runningCluster) Get(key []byte) ([]byte, bool, error) {
-	leader, err := cluster.leader()
-	if err != nil {
-		return nil, false, err
-	}
-	return leader.Get(key)
+	return cluster.anyReplica().Get(key)
 }
 
 func (cluster *runningCluster) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error) {
-	leader, err := cluster.leader()
-	if err != nil {
-		return nil, err
-	}
-	return leader.GetRange(startKey, endKey)
+	return cluster.anyReplica().GetRange(startKey, endKey)
 }
 
 func (cluster *runningCluster) Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
-	leader, err := cluster.leader()
-	if err != nil {
-		return nil, nil, err
-	}
-	return leader.Traverse(startKey, pageSize)
+	return cluster.anyReplica().Traverse(startKey, pageSize)
 }
 
 func (cluster *runningCluster) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
-	leader, err := cluster.leader()
-	if err != nil {
-		return nil, nil, err
-	}
-	return leader.Continue(cursor)
+	return cluster.anyReplica().Continue(cursor)
 }
 
 func (cluster *runningCluster) Put(key, value []byte) error {
