@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arnasmat/stupi-db/bplustreestore"
+	"github.com/arnasmat/stupi-db/query"
 	"github.com/arnasmat/stupi-db/raft"
 	"github.com/arnasmat/stupi-db/wal"
 )
@@ -271,4 +272,35 @@ func TestReadsRotateAcrossEveryReplica(t *testing.T) {
 	if want := []int{1, 2, 3, 1, 2, 3}; !slices.Equal(got, want) {
 		t.Fatalf("read order = %v, want %v", got, want)
 	}
+}
+
+func TestLeaderCommandMovesLeadership(t *testing.T) {
+	directory := t.TempDir()
+	cluster, err := openCluster(directory, clusterSize, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	target := leaderID(t, cluster)%clusterSize + 1
+
+	output, err := query.NewEngine(cluster).Execute(fmt.Sprintf("LEADER %d", target))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := fmt.Sprintf("node %d is the leader", target); output != want {
+		t.Fatalf("output = %q, want %q", output, want)
+	}
+	if got := leaderID(t, cluster); got != target {
+		t.Fatalf("leader is node %d, want %d", got, target)
+	}
+	if err := cluster.Put([]byte("b"), []byte("2")); err != nil {
+		t.Fatalf("write after transfer: %v", err)
+	}
+	if err := cluster.close(); err != nil {
+		t.Fatal(err)
+	}
+	wantKeysOnEveryNode(t, directory, clusterSize, "a", "b")
 }

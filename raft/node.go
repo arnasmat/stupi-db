@@ -45,6 +45,7 @@ type Node struct {
 	ticksSinceHeartbeat int
 
 	waitingProposals map[uint64]*proposalResult
+	transferringTo   int
 
 	peerIDs      []int
 	transport    Transport
@@ -220,7 +221,7 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
-	if node.role != leader {
+	if node.role != leader || node.transferringTo != nobody {
 		return false, ErrNotLeader
 	}
 

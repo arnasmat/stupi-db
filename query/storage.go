@@ -10,3 +10,7 @@ type Storage interface {
 	Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error)
 	Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResult, *bplustree.Cursor, error)
 }
+
+type leadershipTransferer interface {
+	TransferLeadership(nodeID int) error
+}
