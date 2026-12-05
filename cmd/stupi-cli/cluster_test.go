@@ -255,3 +255,20 @@ func TestWriteFailsWithoutAMajority(t *testing.T) {
 		t.Fatalf("Put err = %v, want errNoLeader or ErrNotConfirmedByMajority", err)
 	}
 }
+
+func TestReadsRotateAcrossEveryReplica(t *testing.T) {
+	cluster, err := openCluster(t.TempDir(), clusterSize, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cluster.close() }()
+
+	var got []int
+	for range 2 * clusterSize {
+		got = append(got, cluster.anyReplica().Node().Status().ID)
+	}
+
+	if want := []int{1, 2, 3, 1, 2, 3}; !slices.Equal(got, want) {
+		t.Fatalf("read order = %v, want %v", got, want)
+	}
+}

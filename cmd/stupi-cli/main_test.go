@@ -31,13 +31,22 @@ func TestCLICreatesOnlyWithConfirmation(t *testing.T) {
 
 func TestCLICommandsAndPersistence(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "database")
-	input := "yes\nPUT a first\nPUT b second\nGETRANGE a b\nTRAVERSE \"\" 1\nCONTINUE \"Cursor(1;1;a)\"\nquit\n"
 	var output bytes.Buffer
+	if err := runCLI(strings.NewReader("yes\nPUT a first\nPUT b second\nquit\n"), &output, directory); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Create it? [y/N]") {
+		t.Fatalf("missing confirmation prompt: %q", output.String())
+	}
+
+	// Reads go to any replica and followers apply a write only on the next heartbeat,
+	// so read in a new session: the final heartbeat on quit brings every replica up to date.
+	output.Reset()
+	input := "GETRANGE a b\nTRAVERSE \"\" 1\nCONTINUE \"Cursor(1;1;a)\"\nquit\n"
 	if err := runCLI(strings.NewReader(input), &output, directory); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Create it? [y/N]",
 		"\"a\" = \"first\"\n\"b\" = \"second\"\nCount: 2",
 		"HasMore: true\nCursor: \"Cursor(1;1;a)\"",
 		"HasMore: false\nCursor: \"Cursor(1;1;b)\"",
