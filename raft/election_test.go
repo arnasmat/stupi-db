@@ -322,7 +322,7 @@ func TestLeaderSendsHeartbeatEveryHeartbeatTicks(t *testing.T) {
 	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
 	memory.Register(leader)
 	memory.Register(follower)
-	leader.BecomeLeader()
+	leader.becomeLeader()
 
 	for range heartbeatTicks - 1 {
 		mustTick(t, leader)
@@ -354,5 +354,39 @@ func TestRunStartsElectionFromTicks(t *testing.T) {
 
 	if node.role != leader {
 		t.Fatalf("role = %d after %d ticks, want leader", node.role, maxElectionTicks)
+	}
+}
+
+func TestCampaignElectsWithoutWaitingForTicks(t *testing.T) {
+	cluster := newTestCluster(3)
+
+	if err := cluster.nodes[2].Campaign(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int]Status{
+		1: {ID: 1, IsLeader: false, Term: 1},
+		2: {ID: 2, IsLeader: true, Term: 1},
+		3: {ID: 3, IsLeader: false, Term: 1},
+	}
+	for id, wantStatus := range want {
+		if got := cluster.nodes[id].Status(); got != wantStatus {
+			t.Errorf("node %d status = %+v, want %+v", id, got, wantStatus)
+		}
+	}
+}
+
+func TestCampaignOnLeaderKeepsItsTerm(t *testing.T) {
+	cluster := newTestCluster(3)
+	if err := cluster.nodes[1].Campaign(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cluster.nodes[1].Campaign(); err != nil {
+		t.Fatal(err)
+	}
+
+	if status := cluster.nodes[1].Status(); !status.IsLeader || status.Term != 1 {
+		t.Fatalf("status = %+v, want leader still in term 1", status)
 	}
 }

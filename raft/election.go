@@ -54,6 +54,15 @@ func (node *Node) voteReply(granted bool) RequestVoteResponse {
 	return RequestVoteResponse{Term: node.currentTerm, VoteGranted: granted}
 }
 
+func (node *Node) Campaign() error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.role == leader {
+		return nil
+	}
+	return node.startElection()
+}
+
 func (node *Node) startElection() error {
 	node.resetElectionTimer()
 	if err := node.saveTermAndVote(node.currentTerm+1, node.id); err != nil {

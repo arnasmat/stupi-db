@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/bplustreestore"
 	"github.com/arnasmat/stupi-db/raft"
 	"github.com/arnasmat/stupi-db/replicated"
@@ -15,11 +16,14 @@ import (
 )
 
 const (
-	clusterSize  = 3
-	logFileName  = "wal.db"
-	termFileName = "term.db"
-	tickInterval = 10 * time.Millisecond
+	clusterSize       = 3
+	logFileName       = "wal.db"
+	termFileName      = "term.db"
+	tickInterval      = 10 * time.Millisecond
+	leaderWaitTimeout = 2 * time.Second
 )
+
+var errNoLeader = errors.New("no leader elected, a majority of nodes may be disconnected")
 
 type nodeFiles struct {
 	store *bplustreestore.Store
@@ -28,17 +32,16 @@ type nodeFiles struct {
 }
 
 type runningCluster struct {
-	leader *replicated.Replica
-	nodes  []*raft.Node
-	files  []nodeFiles
+	transport *raft.MemoryTransport
+	replicas  []*replicated.Replica
+	files     []nodeFiles
 
 	stopTicking context.CancelFunc
 	tickLoops   sync.WaitGroup
 }
 
 func openCluster(directory string, size int, create bool) (*runningCluster, error) {
-	transport := raft.NewMemoryTransport()
-	cluster := &runningCluster{}
+	cluster := &runningCluster{transport: raft.NewMemoryTransport()}
 
 	for id := 1; id <= size; id++ {
 		files, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create)
@@ -47,18 +50,14 @@ func openCluster(directory string, size int, create bool) (*runningCluster, erro
 		}
 		cluster.files = append(cluster.files, files)
 
-		replica, err := replicated.NewReplica(id, peerIDs(id, size), transport, files.store, files.log, files.terms)
+		replica, err := replicated.NewReplica(id, peerIDs(id, size), cluster.transport, files.store, files.log, files.terms)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("start node %d: %w", id, err), closeAll(cluster.files))
 		}
-		transport.Register(replica.Node())
-		cluster.nodes = append(cluster.nodes, replica.Node())
-		if cluster.leader == nil {
-			cluster.leader = replica
-		}
+		cluster.transport.Register(replica.Node())
+		cluster.replicas = append(cluster.replicas, replica)
 	}
 
-	cluster.leader.Node().BecomeLeader()
 	cluster.startTicking(tickInterval)
 	return cluster, nil
 }
@@ -66,11 +65,11 @@ func openCluster(directory string, size int, create bool) (*runningCluster, erro
 func (cluster *runningCluster) startTicking(interval time.Duration) {
 	ctx, stop := context.WithCancel(context.Background())
 	cluster.stopTicking = stop
-	for _, node := range cluster.nodes {
+	for _, replica := range cluster.replicas {
 		cluster.tickLoops.Go(func() {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
-			node.Run(ctx, ticker.C)
+			replica.Node().Run(ctx, ticker.C)
 		})
 	}
 }
@@ -78,8 +77,84 @@ func (cluster *runningCluster) startTicking(interval time.Duration) {
 func (cluster *runningCluster) close() error {
 	cluster.stopTicking()
 	cluster.tickLoops.Wait()
-	finalHeartbeatErr := cluster.leader.Node().Heartbeat()
+	var finalHeartbeatErr error
+	if leader := cluster.newestLeader(); leader != nil {
+		finalHeartbeatErr = leader.Node().Heartbeat()
+	}
 	return errors.Join(finalHeartbeatErr, closeAll(cluster.files))
+}
+
+func (cluster *runningCluster) leader() (*replicated.Replica, error) {
+	deadline := time.Now().Add(leaderWaitTimeout)
+	for {
+		if leader := cluster.newestLeader(); leader != nil {
+			return leader, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errNoLeader
+		}
+		time.Sleep(tickInterval)
+	}
+}
+
+func (cluster *runningCluster) newestLeader() *replicated.Replica {
+	var newest *replicated.Replica
+	var newestTerm uint64
+	for _, replica := range cluster.replicas {
+		status := replica.Node().Status()
+		if status.IsLeader && (newest == nil || status.Term > newestTerm) {
+			newest, newestTerm = replica, status.Term
+		}
+	}
+	return newest
+}
+
+func (cluster *runningCluster) Get(key []byte) ([]byte, bool, error) {
+	leader, err := cluster.leader()
+	if err != nil {
+		return nil, false, err
+	}
+	return leader.Get(key)
+}
+
+func (cluster *runningCluster) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error) {
+	leader, err := cluster.leader()
+	if err != nil {
+		return nil, err
+	}
+	return leader.GetRange(startKey, endKey)
+}
+
+func (cluster *runningCluster) Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
+	leader, err := cluster.leader()
+	if err != nil {
+		return nil, nil, err
+	}
+	return leader.Traverse(startKey, pageSize)
+}
+
+func (cluster *runningCluster) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
+	leader, err := cluster.leader()
+	if err != nil {
+		return nil, nil, err
+	}
+	return leader.Continue(cursor)
+}
+
+func (cluster *runningCluster) Put(key, value []byte) error {
+	leader, err := cluster.leader()
+	if err != nil {
+		return err
+	}
+	return leader.Put(key, value)
+}
+
+func (cluster *runningCluster) Delete(key []byte) (bool, error) {
+	leader, err := cluster.leader()
+	if err != nil {
+		return false, err
+	}
+	return leader.Delete(key)
 }
 
 func openNodeFiles(nodeDirectory string, create bool) (nodeFiles, error) {
