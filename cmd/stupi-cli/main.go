@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/arnasmat/stupi-db/config"
 	"github.com/arnasmat/stupi-db/db"
 	"github.com/arnasmat/stupi-db/query"
 )
@@ -34,7 +35,11 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		if answer != "y" && answer != "yes" {
 			return nil
 		}
-		database, err = db.Create(directory, 8192)
+		pageSize, err := config.PageSize()
+		if err != nil {
+			return fmt.Errorf("read config: %w", err)
+		}
+		database, err = db.Create(directory, pageSize)
 		if err != nil {
 			return err
 		}

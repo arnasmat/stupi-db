@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -43,30 +42,40 @@ func Settings() map[string]Setting {
 const pageSize = "PAGESIZE"
 
 func pageSizeSetting() Setting {
-	return Setting{name: pageSize, defaultValue: "4096", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Get: getPageSize, Set: setPageSize}
+	return Setting{name: pageSize, defaultValue: "8192", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Get: getPageSize, Set: setPageSize}
 }
 
 func getPageSize() (string, error) {
 	return pageSizeSetting().getSettingOrDefault()
 }
 
-func setPageSize(value string) error {
-	valNum, err := strconv.ParseFloat(value, 64)
+func PageSize() (uint32, error) {
+	value, err := getPageSize()
 	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", pageSize, err)
+	}
+	return parsePageSize(value)
+}
+
+func setPageSize(value string) error {
+	if _, err := parsePageSize(value); err != nil {
 		return err
 	}
-
-	if valNum < 2048 {
-		return fmt.Errorf("value less than minimum 2048")
-	}
-
-	logValue := math.Log2(valNum)
-	if math.Pow(2, logValue) != valNum {
-		// todo: cia gal ne nil err o custom errora padaryt? kzn apgalvot
-		return fmt.Errorf("not power of 2")
-	}
-
 	return setSetting(pageSize, value)
+}
+
+func parsePageSize(value string) (uint32, error) {
+	parsed, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer: %w", pageSize, err)
+	}
+	if parsed < 2048 {
+		return 0, fmt.Errorf("%s must be at least 2048", pageSize)
+	}
+	if parsed&(parsed-1) != 0 {
+		return 0, fmt.Errorf("%s must be a power of 2", pageSize)
+	}
+	return uint32(parsed), nil
 }
 
 var ErrSettingNotFound = errors.New("not found in file")
@@ -88,8 +97,11 @@ func getSetting(name string) (string, error) {
 		return "", err
 	}
 
-	value := strings.Split(line, "=")[1]
-	return value, nil
+	_, value, found := strings.Cut(line, "=")
+	if !found {
+		return "", fmt.Errorf("invalid %s entry", name)
+	}
+	return strings.TrimSpace(value), nil
 }
 
 func setSetting(name string, value string) error {
@@ -107,19 +119,20 @@ func setSetting(name string, value string) error {
 
 func findSettingInConfFile(name string) (string, error) {
 	f, err := os.OpenFile(configFileName, os.O_RDONLY|os.O_CREATE, 0o644)
-	defer f.Close()
-
 	if err != nil {
 		return "", err
 	}
+	defer f.Close()
 
 	// todo - cia cj galima ne su openfile ir scanner o su readfile
 
 	scanner := bufio.NewScanner(f)
 
 	for scanner.Scan() {
-		if strings.Contains(scanner.Text(), name) {
-			return scanner.Text(), nil
+		line := scanner.Text()
+		key, _, hasValue := strings.Cut(line, "=")
+		if hasValue && strings.TrimSpace(key) == name {
+			return line, nil
 		}
 	}
 
@@ -132,11 +145,10 @@ func findSettingInConfFile(name string) (string, error) {
 func addNewSetting(name string, value string) error {
 	// todo: idk ar siti perms right
 	f, err := os.OpenFile(configFileName, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
-	defer f.Close()
-
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 
 	text := fmt.Sprintf("%s=%s", name, value)
 	_, err = f.WriteString(text)
