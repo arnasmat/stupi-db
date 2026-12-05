@@ -28,3 +28,8 @@ type RequestVoteResponse struct {
 	Term        uint64
 	VoteGranted bool
 }
+
+type TimeoutNowRequest struct {
+	Term     uint64
+	LeaderID int
+}

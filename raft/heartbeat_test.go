@@ -189,6 +189,10 @@ func (transport *newerLeaderDuringSendTransport) RequestVote(int, RequestVoteReq
 	return RequestVoteResponse{}, ErrUnreachable
 }
 
+func (transport *newerLeaderDuringSendTransport) TimeoutNow(int, TimeoutNowRequest) error {
+	return ErrUnreachable
+}
+
 func TestProposeDoesNotReportSuccessWhenANewerLeaderReplacedTheEntry(t *testing.T) {
 	transport := &newerLeaderDuringSendTransport{
 		stepDownOn: 2,
@@ -253,6 +257,10 @@ func (transport *callsBackTransport) AppendEntries(peerID int, req AppendEntries
 
 func (transport *callsBackTransport) RequestVote(peerID int, req RequestVoteRequest) (RequestVoteResponse, error) {
 	return transport.inner.RequestVote(peerID, req)
+}
+
+func (transport *callsBackTransport) TimeoutNow(peerID int, req TimeoutNowRequest) error {
+	return transport.inner.TimeoutNow(peerID, req)
 }
 
 func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {

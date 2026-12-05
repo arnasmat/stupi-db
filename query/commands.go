@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -26,6 +27,7 @@ func commands() map[string]command {
 		getRangeCommand(),
 		traverseCommand(),
 		continueCommand(),
+		leaderCommand(),
 		helpCommand(),
 	}
 
@@ -143,6 +145,25 @@ func queryContinue(storage Storage, args []string) (string, error) {
 		nextCursor = cursor
 	}
 	return formatTraversalResult(result, nextCursor, cursor.PageSize), nil
+}
+
+func leaderCommand() command {
+	return command{name: "LEADER", argsCount: 1, documentation: "LEADER <node>", query: queryLeader}
+}
+
+func queryLeader(storage Storage, args []string) (string, error) {
+	nodeID, err := strconv.Atoi(args[0])
+	if err != nil {
+		return "", fmt.Errorf("leader: node must be a number, got %q", args[0])
+	}
+	transferer, ok := storage.(leadershipTransferer)
+	if !ok {
+		return "", errors.New("leader: this storage has no leader to change")
+	}
+	if err := transferer.TransferLeadership(nodeID); err != nil {
+		return "", fmt.Errorf("leader: %w", err)
+	}
+	return fmt.Sprintf("node %d is the leader", nodeID), nil
 }
 
 func formatEntries(entries []bplustree.Entry) string {

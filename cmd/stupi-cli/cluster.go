@@ -110,6 +110,14 @@ func (cluster *runningCluster) newestLeader() *replicated.Replica {
 	return newest
 }
 
+func (cluster *runningCluster) TransferLeadership(nodeID int) error {
+	leader, err := cluster.leader()
+	if err != nil {
+		return err
+	}
+	return leader.Node().TransferLeadership(nodeID)
+}
+
 func (cluster *runningCluster) anyReplica() *replicated.Replica {
 	replica := cluster.replicas[cluster.nextRead]
 	cluster.nextRead = (cluster.nextRead + 1) % len(cluster.replicas)

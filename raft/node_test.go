@@ -378,6 +378,11 @@ func (transport *countingTransport) RequestVote(peerID int, req RequestVoteReque
 	return transport.inner.RequestVote(peerID, req)
 }
 
+func (transport *countingTransport) TimeoutNow(peerID int, req TimeoutNowRequest) error {
+	transport.calls++
+	return transport.inner.TimeoutNow(peerID, req)
+}
+
 func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
