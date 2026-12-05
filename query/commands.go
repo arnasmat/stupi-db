@@ -20,7 +20,7 @@ type command struct {
 	query         handler
 }
 
-func commands() map[string]command {
+func commands(configuration config.Manager) map[string]command {
 	all := []command{
 		getCommand(),
 		putCommand(),
@@ -29,8 +29,9 @@ func commands() map[string]command {
 		traverseCommand(),
 		continueCommand(),
 		helpCommand(),
-		confSetCommand(),
-		confGetCommand(),
+		confSetCommand(configuration),
+		confGetCommand(configuration),
+		confListCommand(configuration),
 	}
 
 	registry := make(map[string]command)
@@ -46,40 +47,79 @@ func helpCommand() command {
 
 func queryHelp(_ *db.DB, _ []string) (string, error) {
 	var documentation []string
-	for _, command := range commands() {
+	for _, command := range commands(config.NewManager(config.StageWhileRunning)) {
 		documentation = append(documentation, command.documentation)
 	}
 	slices.Sort(documentation)
 	return strings.Join(documentation, "\n"), nil
 }
 
-func confGetCommand() command {
-	return command{name: "CONFGET", argsCount: 1, documentation: "CONFGET <setting>", query: queryConfGet}
-}
-
-func queryConfGet(database *db.DB, args []string) (string, error) {
-	name := args[0]
-
-	setting, found := config.Settings()[name]
-	if !found {
-		return "NOT FOUND", nil
+func confGetCommand(configuration config.Manager) command {
+	return command{
+		name:          "CONFGET",
+		argsCount:     1,
+		documentation: "CONFGET <setting>",
+		query: func(database *db.DB, args []string) (string, error) {
+			if strings.EqualFold(args[0], config.PageSizeName) {
+				pageSize, err := database.PageSize()
+				if err != nil {
+					return "", err
+				}
+				return strconv.FormatUint(uint64(pageSize), 10), nil
+			}
+			value, found, err := configuration.Get(args[0])
+			if err != nil {
+				return "", err
+			}
+			if !found {
+				return "NOT FOUND", nil
+			}
+			return value, nil
+		},
 	}
-	return setting.Get()
 }
 
-func confSetCommand() command {
-	return command{name: "CONFSET", argsCount: 2, documentation: "CONFSET <setting> <value>", query: queryConfSet}
-}
-
-func queryConfSet(database *db.DB, args []string) (string, error) {
-	name := args[0]
-	value := args[1]
-
-	setting, found := config.Settings()[name]
-	if !found {
-		return "NOT FOUND", nil
+func confSetCommand(configuration config.Manager) command {
+	return command{
+		name:          "CONFSET",
+		argsCount:     2,
+		documentation: "CONFSET <setting> <value>",
+		query: func(_ *db.DB, args []string) (string, error) {
+			found, err := configuration.Set(args[0], args[1])
+			if err != nil {
+				return "", err
+			}
+			if !found {
+				return "NOT FOUND", nil
+			}
+			return "", nil
+		},
 	}
-	return "", setting.Set(value)
+}
+
+func confListCommand(configuration config.Manager) command {
+	return command{
+		name:          "CONFLIST",
+		argsCount:     0,
+		documentation: "CONFLIST",
+		query: func(_ *db.DB, _ []string) (string, error) {
+			var output strings.Builder
+			for _, setting := range configuration.Settings() {
+				value, found, err := configuration.Get(setting.Name)
+				if err != nil {
+					return "", err
+				}
+				if !found {
+					continue
+				}
+				fmt.Fprintf(&output, "%s=%s\t%s\n", setting.Name, value, setting.Documentation)
+			}
+			if output.Len() == 0 {
+				return "NO SETTINGS FOR THIS STAGE", nil
+			}
+			return strings.TrimSuffix(output.String(), "\n"), nil
+		},
+	}
 }
 
 func getCommand() command {

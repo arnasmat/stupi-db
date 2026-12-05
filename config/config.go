@@ -2,7 +2,6 @@ package config
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -10,8 +9,6 @@ import (
 	"strings"
 )
 
-// todo - maybe it'd be cleaner to move most of the logic to some config helper file or smt? idk
-// todo: config file locationa cj turetu managint db, ne jis pats save? kzn
 const configFileName = "stupi.conf"
 
 type (
@@ -28,20 +25,17 @@ const (
 )
 
 type Setting struct {
-	name          string
+	Name          string
 	defaultValue  string
-	documentation string
+	Documentation string
 	Stage         Stage
 	Get           getHandler
 	set           setHandler
 }
 
 func (s Setting) Set(value string) error {
-	if s.Stage != StageWhileRunning {
-		return fmt.Errorf("%s can only be configured %s", s.name, s.Stage)
-	}
 	if s.set == nil {
-		return fmt.Errorf("%s cannot be configured", s.name)
+		return fmt.Errorf("%s cannot be configured", s.Name)
 	}
 	return s.set(value)
 }
@@ -55,7 +49,7 @@ func (stage Stage) String() string {
 	case StageWhileRunning:
 		return "while the database is running"
 	default:
-		return "idk bruh we forgot to add a stage for htis lmao"
+		return fmt.Sprintf("Stage(%d)", stage)
 	}
 }
 
@@ -66,17 +60,22 @@ func Settings() map[string]Setting {
 
 	registry := make(map[string]Setting)
 	for _, c := range all {
-		registry[c.name] = c
+		registry[c.Name] = c
 	}
 	return registry
 }
 
-// todo: CIA PVZ, PAGESIZE NEREIKTU KEIST KOL DB RUNNINA NES TAI BREAKINS THINGS, SITO PVZ NENAUDOT GERIAU.
-// ARBA REIK DUOMABZE KURIANT SITA SETTINGA NUSTATYT? SOMETHING IDK
-const pageSize = "PAGESIZE"
+const PageSizeName = "PAGESIZE"
 
 func pageSizeSetting() Setting {
-	return Setting{name: pageSize, defaultValue: "8192", documentation: "PAGESIZE=X, where X is natural int and X==2^n for any natural int n, min value 2048", Stage: StageBeforeCreate, Get: getPageSize, set: setPageSize}
+	return Setting{
+		Name:          PageSizeName,
+		defaultValue:  "8192",
+		Documentation: "Page size in bytes; a power of 2, at least 2048",
+		Stage:         StageBeforeCreate,
+		Get:           getPageSize,
+		set:           setPageSize,
+	}
 }
 
 func getPageSize() (string, error) {
@@ -86,7 +85,7 @@ func getPageSize() (string, error) {
 func PageSize() (uint32, error) {
 	value, err := getPageSize()
 	if err != nil {
-		return 0, fmt.Errorf("read %s: %w", pageSize, err)
+		return 0, fmt.Errorf("read %s: %w", PageSizeName, err)
 	}
 	return parsePageSize(value)
 }
@@ -95,19 +94,19 @@ func setPageSize(value string) error {
 	if _, err := parsePageSize(value); err != nil {
 		return err
 	}
-	return setSetting(pageSize, value)
+	return setSetting(PageSizeName, value)
 }
 
 func parsePageSize(value string) (uint32, error) {
 	parsed, err := strconv.ParseUint(value, 10, 32)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", pageSize, err)
+		return 0, fmt.Errorf("%s must be an integer: %w", PageSizeName, err)
 	}
 	if parsed < 2048 {
-		return 0, fmt.Errorf("%s must be at least 2048", pageSize)
+		return 0, fmt.Errorf("%s must be at least 2048", PageSizeName)
 	}
 	if parsed&(parsed-1) != 0 {
-		return 0, fmt.Errorf("%s must be a power of 2", pageSize)
+		return 0, fmt.Errorf("%s must be a power of 2", PageSizeName)
 	}
 	return uint32(parsed), nil
 }
@@ -115,7 +114,7 @@ func parsePageSize(value string) (uint32, error) {
 var ErrSettingNotFound = errors.New("not found in file")
 
 func (s Setting) getSettingOrDefault() (string, error) {
-	setting, err := getSetting(s.name)
+	setting, err := getSetting(s.Name)
 	if errors.Is(err, ErrSettingNotFound) {
 		return s.defaultValue, nil
 	}
@@ -139,26 +138,37 @@ func getSetting(name string) (string, error) {
 }
 
 func setSetting(name string, value string) error {
-	line, err := findSettingInConfFile(name)
-	if errors.Is(err, ErrSettingNotFound) {
-		return addNewSetting(name, value)
-	}
-	if err != nil {
+	data, err := os.ReadFile(configFileName)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	newContent := fmt.Sprintf("%s=%s", name, value)
-	return changeLine(line, newContent)
+	entry := fmt.Sprintf("%s=%s", name, value)
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		key, _, hasValue := strings.Cut(line, "=")
+		if hasValue && strings.TrimSpace(key) == name {
+			lines[i] = entry
+			return os.WriteFile(configFileName, []byte(strings.Join(lines, "\n")), 0o644)
+		}
+	}
+
+	content := string(data)
+	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return os.WriteFile(configFileName, []byte(content+entry+"\n"), 0o644)
 }
 
 func findSettingInConfFile(name string) (string, error) {
-	f, err := os.OpenFile(configFileName, os.O_RDONLY|os.O_CREATE, 0o644)
+	f, err := os.Open(configFileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrSettingNotFound
+	}
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-
-	// todo - cia cj galima ne su openfile ir scanner o su readfile
 
 	scanner := bufio.NewScanner(f)
 
@@ -174,33 +184,4 @@ func findSettingInConfFile(name string) (string, error) {
 		return "", err
 	}
 	return "", ErrSettingNotFound
-}
-
-func addNewSetting(name string, value string) error {
-	// todo: idk ar siti perms right
-	f, err := os.OpenFile(configFileName, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	text := fmt.Sprintf("%s=%s", name, value)
-	_, err = f.WriteString(text)
-	return err
-}
-
-func changeLine(oldValue string, newValue string) error {
-	// i think sitas teoriskai bad jei failas massive bet aj idgaf, config failas nebus
-	data, err := os.ReadFile(configFileName)
-	if err != nil {
-		return err
-	}
-
-	updated := bytes.ReplaceAll(data, []byte(oldValue), []byte(newValue))
-
-	info, err := os.Stat(configFileName)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(configFileName, updated, info.Mode().Perm())
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/arnasmat/stupi-db/config"
 	"github.com/arnasmat/stupi-db/db"
 )
 
@@ -20,7 +21,7 @@ type Engine struct {
 func NewEngine(database *db.DB) *Engine {
 	return &Engine{
 		db:       database,
-		commands: commands(),
+		commands: commands(config.NewManager(config.StageWhileRunning)),
 	}
 }
 

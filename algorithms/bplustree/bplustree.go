@@ -114,6 +114,10 @@ func Open(path string) (*BpTree, error) {
 	return tree, nil
 }
 
+func (tree *BpTree) BlockSize() uint32 {
+	return tree.blockSize
+}
+
 func (tree *BpTree) Abort() error {
 	return tree.file.Close()
 }

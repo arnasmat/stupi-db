@@ -134,6 +134,15 @@ func (db *DB) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error) {
 	return db.tree.GetRange(startKey, endKey)
 }
 
+func (db *DB) PageSize() (uint32, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.tree == nil {
+		return 0, ErrClosed
+	}
+	return db.tree.BlockSize(), nil
+}
+
 func (db *DB) Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
