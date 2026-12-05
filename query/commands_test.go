@@ -15,6 +15,7 @@ import (
 
 func newCommandTestEngine(t *testing.T) (*Engine, *db.DB) {
 	t.Helper()
+	t.Chdir(t.TempDir())
 	database, err := db.Create(t.TempDir(), 8192)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +118,19 @@ func TestEmptyTraverseCommand(t *testing.T) {
 	}
 }
 
+func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
+	engine, _ := newCommandTestEngine(t)
+	if got := executeCommand(t, engine, "CONFLIST"); got != "NO SETTINGS FOR THIS STAGE" {
+		t.Fatalf("runtime config list = %q", got)
+	}
+	if got := executeCommand(t, engine, "CONFGET pagesize"); got != "8192" {
+		t.Fatalf("persisted page size = %q, want 8192", got)
+	}
+	if got := executeCommand(t, engine, "CONFSET pagesize 16384"); got != "NOT FOUND" {
+		t.Fatalf("runtime CONFSET for create-only setting = %q", got)
+	}
+}
+
 func TestCommandValidation(t *testing.T) {
 	engine, database := newCommandTestEngine(t)
 	for _, test := range []struct {
@@ -145,7 +159,7 @@ func TestCommandValidation(t *testing.T) {
 	if err := database.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"GETRANGE a z", "TRAVERSE a 2", `CONTINUE "Cursor(2;1;a)"`} {
+	for _, line := range []string{"GETRANGE a z", "TRAVERSE a 2", `CONTINUE "Cursor(2;1;a)"`, "CONFGET PAGESIZE"} {
 		if _, err := engine.Execute(line); !errors.Is(err, db.ErrClosed) {
 			t.Fatalf("closed DB Execute(%q): %v", line, err)
 		}
