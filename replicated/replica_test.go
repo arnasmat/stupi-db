@@ -32,14 +32,16 @@ func newTestReplicas(t *testing.T) []*Replica {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		replica, err := NewReplica(id, peers[id], transport, store, log)
+		replica, err := NewReplica(id, peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 		if err != nil {
 			t.Fatal(err)
 		}
 		transport.Register(replica.Node())
 		replicas = append(replicas, replica)
 	}
-	replicas[0].Node().BecomeLeader()
+	if err := replicas[0].Node().Campaign(); err != nil {
+		t.Fatal(err)
+	}
 	return replicas
 }
 
@@ -158,13 +160,17 @@ func singleNode(t *testing.T, dir string, create bool) (*Replica, *bplustreestor
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	replica, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log)
+	replica, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 	if err != nil {
 		_ = store.Close()
 		_ = log.Close()
 		t.Fatal(err)
 	}
-	replica.Node().BecomeLeader()
+	if err := replica.Node().Campaign(); err != nil {
+		_ = store.Close()
+		_ = log.Close()
+		t.Fatal(err)
+	}
 	return replica, store, log
 }
 
@@ -180,10 +186,11 @@ func TestRestartResumesFromAppliedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Log: 1 no-op (term 1), 2-4 puts, 5 no-op from winning term 2 after the restart.
 	replica, store, log = singleNode(t, dir, false)
 	t.Cleanup(func() { _ = store.Close(); _ = log.Close() })
-	if applied, err := store.AppliedIndex(); err != nil || applied != 3 {
-		t.Fatalf("AppliedIndex after restart = (%d, %v), want 3", applied, err)
+	if applied, err := store.AppliedIndex(); err != nil || applied != 5 {
+		t.Fatalf("AppliedIndex after restart = (%d, %v), want 5", applied, err)
 	}
 	// Data is readable before any heartbeat: nothing needs replaying.
 	for _, key := range []string{"a", "b", "c"} {
@@ -194,8 +201,8 @@ func TestRestartResumesFromAppliedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantValue(t, replica, "d", "d-value")
-	if applied, err := store.AppliedIndex(); err != nil || applied != 4 {
-		t.Fatalf("AppliedIndex after new write = (%d, %v), want 4", applied, err)
+	if applied, err := store.AppliedIndex(); err != nil || applied != 6 {
+		t.Fatalf("AppliedIndex after new write = (%d, %v), want 6", applied, err)
 	}
 }
 
@@ -228,7 +235,7 @@ func TestNewReplicaRefusesTreeAheadOfLog(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	if _, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log); err == nil {
+	if _, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db"))); err == nil {
 		t.Fatal("NewReplica started with a tree ahead of an empty WAL")
 	}
 }

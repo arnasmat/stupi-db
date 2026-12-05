@@ -155,7 +155,7 @@ func TestAppendEntryRejectsInvalid(t *testing.T) {
 		{"key too large", Entry{Type: EntryPut, Key: make([]byte, MaxKeySize+1)}, ErrKeyTooLarge},
 		{"value too large", Entry{Type: EntryPut, Value: make([]byte, MaxValueSize+1)}, ErrValueTooLarge},
 		{"zero type", Entry{Type: 0, Key: []byte("k")}, ErrInvalidType},
-		{"unknown type", Entry{Type: 3, Key: []byte("k")}, ErrInvalidType},
+		{"unknown type", Entry{Type: 4, Key: []byte("k")}, ErrInvalidType},
 	}
 
 	for _, tt := range tests {
@@ -211,7 +211,7 @@ func TestDecodeEntryRejectsCorrupt(t *testing.T) {
 		{"empty body", func(b []byte) []byte { return nil }, ErrCorrupt},
 		{"shorter than minimum", func(b []byte) []byte { return b[:minBodySize-1] }, ErrCorrupt},
 		{"zero type", func(b []byte) []byte { b[typeOff] = 0; return b }, ErrInvalidType},
-		{"unknown type", func(b []byte) []byte { b[typeOff] = 3; return b }, ErrInvalidType},
+		{"unknown type", func(b []byte) []byte { b[typeOff] = 4; return b }, ErrInvalidType},
 		{"key length above max", func(b []byte) []byte {
 			binary.LittleEndian.PutUint32(b[keyLenOff:], MaxKeySize+1)
 			return b
