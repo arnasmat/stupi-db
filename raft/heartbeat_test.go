@@ -203,7 +203,7 @@ func TestProposeDoesNotReportSuccessWhenANewerLeaderReplacedTheEntry(t *testing.
 	node := mustNode(NewNode(1, []int{2, 3}, transport, machine, newFakeLogStore(), newFakeTermStore()))
 	transport.node = node
 	node.currentTerm = 1
-	node.BecomeLeader()
+	node.becomeLeader()
 
 	_, err := node.Propose(wal.EntryPut, []byte("a"), []byte("1"))
 
@@ -230,7 +230,7 @@ func TestDeposedLeaderDoesNotCommitFromOldProgress(t *testing.T) {
 	store.entries = logWithTerms(1, 1)
 	node := mustNode(NewNode(1, []int{2, 3, 4, 5}, transport, machine, store, newFakeTermStore()))
 	transport.node = node
-	node.BecomeLeader()
+	node.becomeLeader()
 
 	if err := node.Heartbeat(); err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {
 	memory.Register(leader)
 	memory.Register(follower)
 	leader.currentTerm = 1
-	leader.BecomeLeader()
+	leader.becomeLeader()
 
 	done := make(chan error, 1)
 	go func() {

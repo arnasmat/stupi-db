@@ -70,6 +70,12 @@ const (
 	leader    role = 2
 )
 
+type Status struct {
+	ID       int
+	IsLeader bool
+	Term     uint64
+}
+
 func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
@@ -100,12 +106,6 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 	}
 	node.resetElectionTimer()
 	return node, nil
-}
-
-func (node *Node) BecomeLeader() {
-	node.mu.Lock()
-	defer node.mu.Unlock()
-	node.becomeLeader()
 }
 
 func (node *Node) becomeLeader() {
@@ -264,6 +264,12 @@ func (node *Node) Heartbeat() error {
 		return nil
 	}
 	return node.replicateAndCommit()
+}
+
+func (node *Node) Status() Status {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return Status{ID: node.id, IsLeader: node.role == leader, Term: node.currentTerm}
 }
 
 func (node *Node) Run(ctx context.Context, ticks <-chan time.Time) {

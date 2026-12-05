@@ -38,7 +38,9 @@ func newTestReplicas(t *testing.T) []*Replica {
 		transport.Register(replica.Node())
 		replicas = append(replicas, replica)
 	}
-	replicas[0].Node().BecomeLeader()
+	if err := replicas[0].Node().Campaign(); err != nil {
+		t.Fatal(err)
+	}
 	return replicas
 }
 

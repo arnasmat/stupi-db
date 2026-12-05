@@ -150,7 +150,7 @@ func (cluster *testCluster) startNode(id, size int) *Node {
 func (cluster *testCluster) electLeader(id int, term uint64) *Node {
 	node := cluster.nodes[id]
 	node.currentTerm = term
-	node.BecomeLeader()
+	node.becomeLeader()
 	return node
 }
 
@@ -392,7 +392,7 @@ func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	}
 	leader.log = logWithTerms(terms...)
 	leader.currentTerm = 1
-	leader.BecomeLeader()
+	leader.becomeLeader()
 
 	leader.mu.Lock()
 	leader.replicateTo(2)

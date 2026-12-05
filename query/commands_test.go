@@ -38,7 +38,9 @@ func newCommandTestEngine(t *testing.T) (*Engine, *bplustreestore.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica.Node().BecomeLeader()
+	if err := replica.Node().Campaign(); err != nil {
+		t.Fatal(err)
+	}
 	return NewEngine(replica), store
 }
 
