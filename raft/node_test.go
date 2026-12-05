@@ -114,7 +114,7 @@ func (cluster *testCluster) startNode(id, size int) *Node {
 		}
 	}
 	store := cluster.stores[id]
-	node := mustNode(NewNode(id, peerIDs, cluster.transport, cluster.machines[id], store))
+	node := mustNode(NewNode(id, peerIDs, cluster.transport, cluster.machines[id], store, 0))
 	cluster.transport.Register(node)
 	cluster.nodes[id] = node
 	return node
@@ -349,8 +349,8 @@ func (transport *countingTransport) AppendEntries(peerID int, req AppendEntriesR
 func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore()))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore()))
+	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), 0))
+	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), 0))
 	memory.Register(leader)
 	memory.Register(follower)
 
@@ -455,7 +455,7 @@ func TestHandleAppendEntries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), newFakeLogStore()))
+			node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), newFakeLogStore(), 0))
 			node.currentTerm = tt.nodeTerm
 			node.log = tt.nodeLog
 			node.commitIndex = tt.nodeCommit

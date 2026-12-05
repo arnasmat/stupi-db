@@ -51,9 +51,35 @@ func deleteEntry(key string) wal.Entry {
 	return wal.Entry{Type: wal.EntryDelete, Key: []byte(key)}
 }
 
+// applyNext applies entry as the next log entry. Entries built by putEntry and
+// deleteEntry have Index 0, which Apply treats as already applied, so it is
+// given the index right after the store's applied index, as Raft would.
+// Not safe to call concurrently on one store: two callers could pick the same
+// index, and the later one would be skipped.
+func applyNext(t *testing.T, d *Store, entry wal.Entry) (bool, error) {
+	t.Helper()
+	if entry.Index == 0 {
+		applied, err := d.AppliedIndex()
+		if err != nil {
+			return d.Apply(entry) // closed store: let Apply report ErrClosed
+		}
+		entry.Index = applied + 1
+	}
+	return d.Apply(entry)
+}
+
+func mustAppliedIndex(t *testing.T, d *Store) uint64 {
+	t.Helper()
+	applied, err := d.AppliedIndex()
+	if err != nil {
+		t.Fatalf("AppliedIndex: %v", err)
+	}
+	return applied
+}
+
 func mustApply(t *testing.T, d *Store, entry wal.Entry) bool {
 	t.Helper()
-	existed, err := d.Apply(entry)
+	existed, err := applyNext(t, d, entry)
 	if err != nil {
 		t.Fatalf("Apply(%s %q): %v", typeName(entry.Type), entry.Key, err)
 	}
@@ -215,10 +241,15 @@ func TestApplyPutGetDelete(t *testing.T) {
 	}
 }
 
+// Replaying entries with the same indexes (as after a restart) must not change
+// the tree a second time.
 func TestApplyIsSafeToRepeat(t *testing.T) {
 	d := createDB(t, t.TempDir())
 	defer mustClose(t, d)
 	entries := []wal.Entry{putEntry("a", "1"), putEntry("b", "2"), deleteEntry("a")}
+	for i := range entries {
+		entries[i].Index = uint64(i + 1)
+	}
 
 	for range 2 {
 		for _, entry := range entries {
@@ -228,6 +259,223 @@ func TestApplyIsSafeToRepeat(t *testing.T) {
 
 	wantMissing(t, d, "a")
 	wantValue(t, d, "b", "2")
+	if got := mustAppliedIndex(t, d); got != 3 {
+		t.Fatalf("AppliedIndex = %d, want 3", got)
+	}
+}
+
+func TestApplySkipsAlreadyAppliedEntry(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	first := putEntry("a", "old")
+	first.Index = 1
+	second := putEntry("a", "new")
+	second.Index = 2
+	mustApply(t, d, first)
+	mustApply(t, d, second)
+
+	existed, err := d.Apply(first)
+	if err != nil || existed {
+		t.Fatalf("replayed Apply = (%v, %v), want (false, nil)", existed, err)
+	}
+	wantValue(t, d, "a", "new")
+	if got := mustAppliedIndex(t, d); got != 2 {
+		t.Fatalf("AppliedIndex = %d, want 2", got)
+	}
+}
+
+// --- Applied index ---
+
+func TestAppliedIndexStartsAtZero(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	if got := mustAppliedIndex(t, d); got != 0 {
+		t.Fatalf("AppliedIndex of new store = %d, want 0", got)
+	}
+}
+
+func TestAppliedIndexSurvivesReopen(t *testing.T) {
+	dir := t.TempDir()
+	d := createDB(t, dir)
+	mustApply(t, d, putEntry("a", "1"))
+	mustApply(t, d, putEntry("b", "2"))
+	mustApply(t, d, deleteEntry("a"))
+	mustClose(t, d)
+
+	d = openDB(t, dir)
+	defer mustClose(t, d)
+	if got := mustAppliedIndex(t, d); got != 3 {
+		t.Fatalf("AppliedIndex after reopen = %d, want 3", got)
+	}
+	mustApply(t, d, putEntry("c", "3"))
+	if got := mustAppliedIndex(t, d); got != 4 {
+		t.Fatalf("AppliedIndex after next apply = %d, want 4", got)
+	}
+}
+
+func TestAppliedIndexAdvancesOnDeleteOfMissingKey(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	if mustApply(t, d, deleteEntry("missing")) {
+		t.Fatal("delete of missing key reported existed")
+	}
+	if got := mustAppliedIndex(t, d); got != 1 {
+		t.Fatalf("AppliedIndex = %d, want 1 (no-op delete is still applied)", got)
+	}
+}
+
+func TestRejectedEntryDoesNotAdvanceAppliedIndex(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry wal.Entry
+	}{
+		{"key too long", wal.Entry{Index: 1, Type: wal.EntryPut, Key: bytes.Repeat([]byte("k"), 101), Value: []byte("v")}},
+		{"unknown type", wal.Entry{Index: 1, Type: 99, Key: []byte("a")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := createDB(t, t.TempDir())
+			defer mustClose(t, d)
+			if _, err := d.Apply(tc.entry); err == nil {
+				t.Fatal("Apply succeeded, want rejection")
+			}
+			if got := mustAppliedIndex(t, d); got != 0 {
+				t.Fatalf("AppliedIndex = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestAppliedIndexAfterClose(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	mustClose(t, d)
+	if _, err := d.AppliedIndex(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("AppliedIndex after Close = %v, want ErrClosed", err)
+	}
+}
+
+// --- Index gaps ---
+
+func indexed(entry wal.Entry, index uint64) wal.Entry {
+	entry.Index = index
+	return entry
+}
+
+// An entry that skips ahead of the applied index must be rejected without
+// touching the tree, so the missing entries can still be applied later.
+func TestApplyRejectsIndexGap(t *testing.T) {
+	tests := []struct {
+		name    string
+		before  []wal.Entry // applied first, with indexes 1..n
+		gap     wal.Entry
+		applied uint64
+	}{
+		{"first entry is not 1", nil, indexed(putEntry("a", "1"), 2), 0},
+		{"put skips ahead", []wal.Entry{putEntry("x", "1")}, indexed(putEntry("a", "1"), 3), 1},
+		{"delete skips ahead", []wal.Entry{putEntry("a", "1")}, indexed(deleteEntry("a"), 3), 1},
+		{"delete of missing key skips ahead", []wal.Entry{putEntry("x", "1")}, indexed(deleteEntry("missing"), 3), 1},
+		{"far ahead", []wal.Entry{putEntry("x", "1")}, indexed(putEntry("a", "1"), 1<<40), 1},
+		// The gap is reported even when the entry is also invalid: a broken
+		// sequence is the more fundamental problem.
+		{"invalid put skips ahead", nil, indexed(wal.Entry{Type: wal.EntryPut, Key: bytes.Repeat([]byte("k"), 101), Value: []byte("v")}, 2), 0},
+		{"unknown type skips ahead", nil, indexed(wal.Entry{Type: 99, Key: []byte("a")}, 2), 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := createDB(t, t.TempDir())
+			defer mustClose(t, d)
+			for _, entry := range tc.before {
+				mustApply(t, d, entry)
+			}
+			var valueBefore []byte
+			if tc.gap.Type == wal.EntryDelete {
+				valueBefore, _, _ = d.Get(tc.gap.Key)
+			}
+
+			_, err := d.Apply(tc.gap)
+			if !errors.Is(err, ErrIndexGap) {
+				t.Fatalf("Apply(index %d) = %v, want ErrIndexGap", tc.gap.Index, err)
+			}
+			if errors.Is(err, ErrAborted) || d.tree == nil {
+				t.Fatal("index gap aborted the store")
+			}
+			if got := mustAppliedIndex(t, d); got != tc.applied {
+				t.Fatalf("AppliedIndex = %d, want %d (unchanged)", got, tc.applied)
+			}
+			switch tc.gap.Type {
+			case wal.EntryPut:
+				wantMissing(t, d, string(tc.gap.Key))
+			case wal.EntryDelete:
+				if valueBefore != nil {
+					wantValue(t, d, string(tc.gap.Key), string(valueBefore))
+				}
+			}
+
+			// The store stays usable: the expected next index still applies.
+			mustApply(t, d, indexed(putEntry("next", "1"), tc.applied+1))
+			wantValue(t, d, "next", "1")
+		})
+	}
+}
+
+// A rejected entry can be applied once the missing ones arrive.
+func TestEntryAfterGapAppliesOnceGapIsFilled(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	one := indexed(putEntry("a", "1"), 1)
+	two := indexed(putEntry("b", "2"), 2)
+	three := indexed(putEntry("c", "3"), 3)
+
+	mustApply(t, d, one)
+	if _, err := d.Apply(three); !errors.Is(err, ErrIndexGap) {
+		t.Fatalf("Apply(3) before 2 = %v, want ErrIndexGap", err)
+	}
+	mustApply(t, d, two)
+	mustApply(t, d, three)
+
+	for key, want := range map[string]string{"a": "1", "b": "2", "c": "3"} {
+		wantValue(t, d, key, want)
+	}
+	if got := mustAppliedIndex(t, d); got != 3 {
+		t.Fatalf("AppliedIndex = %d, want 3", got)
+	}
+}
+
+// A rejected entry leaves nothing behind on disk: after reopen the index is
+// the one from before it.
+func TestIndexGapIsNotPersisted(t *testing.T) {
+	dir := t.TempDir()
+	d := createDB(t, dir)
+	mustApply(t, d, indexed(putEntry("a", "1"), 1))
+	if _, err := d.Apply(indexed(putEntry("b", "2"), 4)); !errors.Is(err, ErrIndexGap) {
+		t.Fatalf("Apply(4) = %v, want ErrIndexGap", err)
+	}
+	mustClose(t, d)
+
+	d = openDB(t, dir)
+	defer mustClose(t, d)
+	if got := mustAppliedIndex(t, d); got != 1 {
+		t.Fatalf("AppliedIndex after reopen = %d, want 1", got)
+	}
+	wantMissing(t, d, "b")
+}
+
+// Replays are skipped before validation, so an already-applied index never
+// errors, even if the replayed entry would not be valid now.
+func TestReplayIsSkippedBeforeValidation(t *testing.T) {
+	d := createDB(t, t.TempDir())
+	defer mustClose(t, d)
+	mustApply(t, d, indexed(putEntry("a", "1"), 1))
+
+	invalid := indexed(wal.Entry{Type: wal.EntryPut, Key: bytes.Repeat([]byte("k"), 101), Value: []byte("v")}, 1)
+	if existed, err := d.Apply(invalid); err != nil || existed {
+		t.Fatalf("replayed invalid entry = (%v, %v), want (false, nil)", existed, err)
+	}
+	unknown := indexed(wal.Entry{Type: 99, Key: []byte("a")}, 1)
+	if _, err := d.Apply(unknown); err != nil {
+		t.Fatalf("replayed unknown-type entry = %v, want nil", err)
+	}
+	wantValue(t, d, "a", "1")
 }
 
 func TestApplyCopiesCallerBuffers(t *testing.T) {
@@ -261,7 +509,7 @@ func TestOversizedEntryRejectedWithoutAborting(t *testing.T) {
 			if err := d.ValidatePut(tc.key, tc.value); err == nil {
 				t.Fatal("ValidatePut: got nil error, want rejection")
 			}
-			_, err := d.Apply(wal.Entry{Type: wal.EntryPut, Key: tc.key, Value: tc.value})
+			_, err := applyNext(t, d, wal.Entry{Type: wal.EntryPut, Key: tc.key, Value: tc.value})
 			if err == nil {
 				t.Fatal("Apply: got nil error, want rejection")
 			}
@@ -362,7 +610,7 @@ func TestReadFailureInApplyDoesNotAbort(t *testing.T) {
 		t.Fatalf("close cold tree file: %v", err)
 	}
 
-	_, err := d.Apply(putEntry(key(299), "new"))
+	_, err := applyNext(t, d, putEntry(key(299), "new"))
 	if err == nil || errors.Is(err, ErrAborted) {
 		t.Fatalf("Apply with unreadable tree = %v, want a read error without abort", err)
 	}
@@ -392,7 +640,7 @@ func TestTreeFailureAbortsWithoutFlushingDirtyPages(t *testing.T) {
 
 	var applyErr error
 	for i := 0; i < 200 && applyErr == nil; i++ {
-		_, applyErr = d.Apply(putEntry(fmt.Sprintf("%s-%03d", key(150), i), "v"))
+		_, applyErr = applyNext(t, d, putEntry(fmt.Sprintf("%s-%03d", key(150), i), "v"))
 	}
 	if !errors.Is(applyErr, ErrAborted) {
 		t.Fatalf("Apply with failing tree = %v, want ErrAborted once a leaf split needs an uncached page", applyErr)
@@ -442,19 +690,53 @@ func TestOperationsAfterClose(t *testing.T) {
 
 // --- Concurrency (run with -race) ---
 
-func TestConcurrentApplies(t *testing.T) {
+// Raft applies entries from one goroutine at a time, in index order, while
+// clients read concurrently. This mirrors that: one applier, many readers.
+func TestConcurrentApplyAndReads(t *testing.T) {
 	dir := t.TempDir()
 	d := createDB(t, dir)
 
-	const workers, perWorker = 8, 25
+	const total, readers = 200, 8
 	var wg sync.WaitGroup
-	errs := make(chan error, workers*perWorker)
-	for w := range workers {
+	errs := make(chan error, total+readers)
+	done := make(chan struct{})
+
+	wg.Go(func() {
+		defer close(done)
+		for n := range total {
+			entry := putEntry(key(n), value(n))
+			entry.Index = uint64(n + 1)
+			if _, err := d.Apply(entry); err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	for range readers {
 		wg.Go(func() {
-			for i := range perWorker {
-				n := w*perWorker + i
-				if _, err := d.Apply(putEntry(key(n), value(n))); err != nil {
+			var last uint64
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				applied, err := d.AppliedIndex()
+				if err != nil {
 					errs <- err
+					return
+				}
+				if applied < last {
+					errs <- fmt.Errorf("AppliedIndex went backwards: %d after %d", applied, last)
+					return
+				}
+				last = applied
+				if applied > 0 {
+					n := int(applied - 1)
+					if got, found, err := d.Get([]byte(key(n))); err != nil || !found || !bytes.Equal(got, []byte(value(n))) {
+						errs <- fmt.Errorf("Get(%q) after AppliedIndex %d = (%q, %v, %v)", key(n), applied, got, found, err)
+						return
+					}
 				}
 			}
 		})
@@ -462,13 +744,16 @@ func TestConcurrentApplies(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("concurrent Apply: %v", err)
+		t.Fatalf("concurrent apply/read: %v", err)
 	}
 	mustClose(t, d)
 
 	d = openDB(t, dir)
 	defer mustClose(t, d)
-	for n := range workers * perWorker {
+	if got := mustAppliedIndex(t, d); got != total {
+		t.Fatalf("AppliedIndex after reopen = %d, want %d", got, total)
+	}
+	for n := range total {
 		wantValue(t, d, key(n), value(n))
 	}
 }
