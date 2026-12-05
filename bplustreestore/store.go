@@ -14,8 +14,9 @@ import (
 const treeFileName = "tree.db"
 
 var (
-	ErrClosed  = errors.New("bplustreestore: closed")
-	ErrAborted = errors.New("bplustreestore: aborted after failure, reopen the database")
+	ErrClosed   = errors.New("bplustreestore: closed")
+	ErrAborted  = errors.New("bplustreestore: aborted after failure, reopen the database")
+	ErrIndexGap = errors.New("bplustreestore: entry index skips ahead of applied index")
 )
 
 type Store struct {
@@ -48,6 +49,13 @@ func (store *Store) Apply(entry wal.Entry) (bool, error) {
 	if store.tree == nil {
 		return false, ErrClosed
 	}
+	applied := store.tree.AppliedIndex()
+	if entry.Index <= applied {
+		return false, nil
+	}
+	if entry.Index != applied+1 {
+		return false, fmt.Errorf("%w: got %d, want %d", ErrIndexGap, entry.Index, applied+1)
+	}
 	switch entry.Type {
 	case wal.EntryPut:
 		if err := store.tree.ValidatePut(entry.Key, entry.Value); err != nil {
@@ -55,6 +63,7 @@ func (store *Store) Apply(entry wal.Entry) (bool, error) {
 		}
 	case wal.EntryDelete:
 	case wal.EntryNoop:
+		store.tree.SetAppliedIndex(entry.Index)
 		return false, nil
 	default:
 		return false, fmt.Errorf("bplustreestore: apply: unknown entry type %d at index %d", entry.Type, entry.Index)
@@ -65,11 +74,13 @@ func (store *Store) Apply(entry wal.Entry) (bool, error) {
 		return false, err
 	}
 	if entry.Type == wal.EntryDelete && !existed {
+		store.tree.SetAppliedIndex(entry.Index)
 		return false, nil
 	}
 	if err := store.applyToTree(entry); err != nil {
 		return false, store.abort(err)
 	}
+	store.tree.SetAppliedIndex(entry.Index)
 	return existed, nil
 }
 
@@ -127,6 +138,15 @@ func (store *Store) ValidatePut(key, value []byte) error {
 		return ErrClosed
 	}
 	return store.tree.ValidatePut(key, value)
+}
+
+func (store *Store) AppliedIndex() (uint64, error) {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.tree == nil {
+		return 0, ErrClosed
+	}
+	return store.tree.AppliedIndex(), nil
 }
 
 func (store *Store) Close() error {

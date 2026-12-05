@@ -108,7 +108,7 @@ func TestNodeStartsWithTermOfLastStoredEntry(t *testing.T) {
 	store := newFakeLogStore()
 	store.entries = logWithTerms(1, 1, 4)
 
-	node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore()))
+	node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0))
 
 	if node.currentTerm != 4 {
 		t.Fatalf("currentTerm = %d, want 4", node.currentTerm)
@@ -122,8 +122,66 @@ func TestNewNodeFailsWhenLogCannotBeLoaded(t *testing.T) {
 	store := newFakeLogStore()
 	store.failWith = errDiskFull
 
-	if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore()); !errors.Is(err, errDiskFull) {
+	if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0); !errors.Is(err, errDiskFull) {
 		t.Fatalf("NewNode err = %v, want errDiskFull", err)
+	}
+}
+
+// After a restart the state machine already holds entries up to appliedIndex;
+// the node must resume after them, not replay the log from entry 1.
+func TestNewNodeResumesAfterAppliedIndex(t *testing.T) {
+	store := newFakeLogStore()
+	store.entries = logWithTerms(1, 1, 1)
+	machine := newFakeStateMachine()
+
+	node := mustNode(NewNode(1, nil, nil, machine, store, newFakeTermStore(), 2))
+	if node.lastApplied != 2 || node.commitIndex != 2 {
+		t.Fatalf("lastApplied = %d, commitIndex = %d, want 2 and 2", node.lastApplied, node.commitIndex)
+	}
+
+	node.becomeLeader()
+	if err := node.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if !slices.Equal(machine.applied, []uint64{3}) {
+		t.Fatalf("applied entries = %v, want only [3]", machine.applied)
+	}
+}
+
+func TestNewNodeWithAppliedIndexAtLogEndAppliesNothing(t *testing.T) {
+	store := newFakeLogStore()
+	store.entries = logWithTerms(1, 1)
+	machine := newFakeStateMachine()
+
+	node := mustNode(NewNode(1, nil, nil, machine, store, newFakeTermStore(), 2))
+	node.becomeLeader()
+	if err := node.Heartbeat(); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if len(machine.applied) != 0 {
+		t.Fatalf("applied entries = %v, want none", machine.applied)
+	}
+}
+
+// A state machine ahead of the log means the log was lost or replaced. Starting
+// anyway would hand new writes indexes the state machine already counts as
+// applied, and they would be silently skipped.
+func TestNewNodeRejectsAppliedIndexBeyondLog(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		entries []wal.Entry
+		applied uint64
+	}{
+		{name: "empty log", entries: nil, applied: 1},
+		{name: "short log", entries: logWithTerms(1, 1), applied: 5},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeLogStore()
+			store.entries = tt.entries
+			if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), tt.applied); err == nil {
+				t.Fatal("NewNode accepted an applied index beyond the end of the log")
+			}
+		})
 	}
 }
 

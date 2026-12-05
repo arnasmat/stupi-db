@@ -267,7 +267,7 @@ func TestOpenReportsMissingAndMalformedFiles(t *testing.T) {
 func TestOpenRejectsPageTooSmallForLeafHeader(t *testing.T) {
 	t.Parallel()
 	file := newTestFile(t)
-	writeBootFixture(t, file.Name(), bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0))
+	writeBootFixture(t, file.Name(), bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0, 0))
 	tree, err := Open(file.Name())
 	if tree != nil {
 		closeFileOnCleanup(t, tree.file)

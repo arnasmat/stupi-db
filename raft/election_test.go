@@ -100,7 +100,7 @@ func TestVoteRules(t *testing.T) {
 			store := newFakeLogStore()
 			store.entries = logWithTerms(tt.logTerms...)
 			terms := &fakeTermStore{term: tt.term, votedFor: tt.votedFor}
-			node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), store, terms))
+			node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), store, terms, 0))
 
 			resp := node.HandleRequestVote(tt.req)
 
@@ -142,7 +142,7 @@ func TestLeaderDoesNotVoteInItsOwnTerm(t *testing.T) {
 
 func TestVoteIsNotGrantedWhenSavingFails(t *testing.T) {
 	terms := &fakeTermStore{term: 1, failWith: errors.New("disk full")}
-	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), terms))
+	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), terms, 0))
 
 	resp := node.HandleRequestVote(RequestVoteRequest{Term: 2, CandidateID: 2})
 
@@ -154,12 +154,12 @@ func TestVoteIsNotGrantedWhenSavingFails(t *testing.T) {
 func TestRestartedNodeDoesNotVoteTwiceInOneTerm(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "term.db")
 	logStore := newFakeLogStore()
-	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path)))
+	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
 	if !node.HandleRequestVote(RequestVoteRequest{Term: 5, CandidateID: 2}).VoteGranted {
 		t.Fatal("first vote not granted")
 	}
 
-	restarted := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path)))
+	restarted := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
 
 	if restarted.currentTerm != 5 {
 		t.Fatalf("term after restart = %d, want 5", restarted.currentTerm)
@@ -198,7 +198,7 @@ func TestElectionPicksLeaderAndCommitsNoop(t *testing.T) {
 }
 
 func TestSingleNodeElectsItself(t *testing.T) {
-	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
+	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 
 	timeOut(t, node)
 
@@ -318,8 +318,8 @@ func TestCandidateStepsDownForLeaderOfSameTerm(t *testing.T) {
 func TestLeaderSendsHeartbeatEveryHeartbeatTicks(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
+	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 	memory.Register(leader)
 	memory.Register(follower)
 	leader.becomeLeader()
@@ -337,7 +337,7 @@ func TestLeaderSendsHeartbeatEveryHeartbeatTicks(t *testing.T) {
 }
 
 func TestRunStartsElectionFromTicks(t *testing.T) {
-	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore()))
+	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	stopped := make(chan struct{})
