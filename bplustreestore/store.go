@@ -19,7 +19,7 @@ var (
 )
 
 type Store struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	tree *bplustree.BpTree
 }
 
@@ -72,15 +72,19 @@ func (store *Store) Apply(entry wal.Entry) (bool, error) {
 }
 
 func (store *Store) applyToTree(entry wal.Entry) error {
-	if entry.Type == wal.EntryPut {
+	switch entry.Type {
+	case wal.EntryPut:
 		return store.tree.Put(entry.Key, entry.Value)
+	case wal.EntryDelete:
+		return store.tree.Delete(entry.Key)
+	default:
+		return fmt.Errorf("bplustreestore: apply: unknown entry type %d at index %d", entry.Type, entry.Index)
 	}
-	return store.tree.Delete(entry.Key)
 }
 
 func (store *Store) Get(key []byte) ([]byte, bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	if store.tree == nil {
 		return nil, false, ErrClosed
 	}
@@ -88,8 +92,8 @@ func (store *Store) Get(key []byte) ([]byte, bool, error) {
 }
 
 func (store *Store) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	if store.tree == nil {
 		return []bplustree.Entry{}, ErrClosed
 	}
@@ -97,8 +101,8 @@ func (store *Store) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error)
 }
 
 func (store *Store) Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	if store.tree == nil {
 		return nil, nil, ErrClosed
 	}
@@ -106,8 +110,8 @@ func (store *Store) Traverse(startKey []byte, pageSize int) (*bplustree.Traversa
 }
 
 func (store *Store) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResult, *bplustree.Cursor, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	if store.tree == nil {
 		return nil, nil, ErrClosed
 	}
@@ -115,8 +119,8 @@ func (store *Store) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResu
 }
 
 func (store *Store) ValidatePut(key, value []byte) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	store.mu.RLock()
+	defer store.mu.RUnlock()
 	if store.tree == nil {
 		return ErrClosed
 	}
