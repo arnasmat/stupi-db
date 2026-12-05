@@ -14,13 +14,21 @@ var ErrClosed = errors.New("wal: closed")
 
 var ErrOutOfOrder = errors.New("wal: out of order")
 
+var ErrBeforeStart = errors.New("wal: index is before the start of the log")
+
 type WAL struct {
-	mu        sync.Mutex
-	f         *os.File
-	buf       []byte
-	path      string
-	err       error
-	lastIndex uint64
+	mu           sync.Mutex
+	f            *os.File
+	buf          []byte
+	path         string
+	err          error
+	lastIndex    uint64
+	recordStarts []int64
+	end          int64
+}
+
+func recordSize(e Entry) int64 {
+	return headerSize + minBodySize + int64(len(e.Key)) + int64(len(e.Value))
 }
 
 func readAll(r io.Reader, fileSize int64) (entries []Entry, offset int64, err error) {
@@ -95,7 +103,13 @@ func Open(path string) (w *WAL, entries []Entry, err error) {
 	if _, err := f.Seek(goodOffset, io.SeekStart); err != nil {
 		return nil, nil, fmt.Errorf("wal: seek %q: %w", path, err)
 	}
-	w = &WAL{f: f, path: path}
+	w = &WAL{f: f, path: path, end: goodOffset}
+	w.recordStarts = make([]int64, 0, len(entries))
+	var start int64
+	for _, e := range entries {
+		w.recordStarts = append(w.recordStarts, start)
+		start += recordSize(e)
+	}
 	if len(entries) > 0 {
 		w.lastIndex = entries[len(entries)-1].Index
 	}
@@ -131,7 +145,65 @@ func (w *WAL) Append(e Entry) error {
 		w.err = fmt.Errorf("wal: sync: %w", err)
 		return w.err
 	}
+	w.recordStarts = append(w.recordStarts, w.end)
+	w.end += int64(len(buf))
 	w.lastIndex = e.Index
+	return nil
+}
+
+func (w *WAL) Entries() ([]Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.f == nil {
+		return nil, ErrClosed
+	}
+	if w.err != nil {
+		return nil, w.err
+	}
+	entries, _, err := readAll(bufio.NewReader(io.NewSectionReader(w.f, 0, w.end)), w.end)
+	if err != nil {
+		return nil, fmt.Errorf("wal: read entries: %w", err)
+	}
+	return entries, nil
+}
+
+func (w *WAL) TruncateAfter(index uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.f == nil {
+		return ErrClosed
+	}
+	if w.err != nil {
+		return w.err
+	}
+	if index >= w.lastIndex {
+		return nil
+	}
+
+	firstIndex := w.lastIndex - uint64(len(w.recordStarts)) + 1
+	if index+1 < firstIndex {
+		return fmt.Errorf("wal: truncate after %d, log starts at %d: %w", index, firstIndex, ErrBeforeStart)
+	}
+	kept := index + 1 - firstIndex
+	cut := w.recordStarts[kept]
+
+	if err := w.f.Truncate(cut); err != nil {
+		w.err = fmt.Errorf("wal: truncate: %w", err)
+		return w.err
+	}
+	if err := w.f.Sync(); err != nil {
+		w.err = fmt.Errorf("wal: sync: %w", err)
+		return w.err
+	}
+	if _, err := w.f.Seek(cut, io.SeekStart); err != nil {
+		w.err = fmt.Errorf("wal: seek: %w", err)
+		return w.err
+	}
+	w.recordStarts = w.recordStarts[:kept]
+	w.end = cut
+	w.lastIndex = index
 	return nil
 }
 

@@ -37,7 +37,7 @@ func TestCLICommandsAndPersistence(t *testing.T) {
 	if err := runCLI(strings.NewReader(input), &output, directory); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(directory, "tree.db")); err != nil || info.Size() != 8192 {
+	if info, err := os.Stat(filepath.Join(directory, "node1", "tree.db")); err != nil || info.Size() != 8192 {
 		t.Fatalf("default page size = (%v, %v), want 8192 bytes", info, err)
 	}
 	for _, want := range []string{
@@ -70,12 +70,14 @@ func TestCLICreatesDatabaseWithConfiguredPageSize(t *testing.T) {
 	if !strings.Contains(output.String(), "PAGESIZE=8192") || !strings.Contains(output.String(), "16384") {
 		t.Fatalf("pre-create config output = %q", output.String())
 	}
-	info, err := os.Stat(filepath.Join(directory, "tree.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() != 16384 {
-		t.Fatalf("configured page size = %d, want 16384", info.Size())
+	for _, node := range []string{"node1", "node2", "node3"} {
+		info, err := os.Stat(filepath.Join(directory, node, "tree.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() != 16384 {
+			t.Fatalf("%s page size = %d, want 16384", node, info.Size())
+		}
 	}
 
 	// Runtime reads must use boot metadata, not config intended for the next DB.

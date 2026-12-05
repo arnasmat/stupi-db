@@ -1,0 +1,140 @@
+// VIBECODED TESTS BY AI, the only part of the codebase that wasnt properly made by us.
+
+package replicated
+
+import (
+	"bytes"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/arnasmat/stupi-db/algorithms/bplustree"
+	"github.com/arnasmat/stupi-db/bplustreestore"
+	"github.com/arnasmat/stupi-db/raft"
+	"github.com/arnasmat/stupi-db/wal"
+)
+
+func newTestReplicas(t *testing.T) []*Replica {
+	t.Helper()
+	transport := raft.NewMemoryTransport()
+	peers := map[int][]int{1: {2, 3}, 2: {1, 3}, 3: {1, 2}}
+	replicas := make([]*Replica, 0, 3)
+	for id := 1; id <= 3; id++ {
+		dir := t.TempDir()
+		store, err := bplustreestore.Create(dir, 8192)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		log, _, err := wal.Open(filepath.Join(dir, "wal.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = log.Close() })
+		replica, err := NewReplica(id, peers[id], transport, store, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport.Register(replica.Node())
+		replicas = append(replicas, replica)
+	}
+	replicas[0].Node().BecomeLeader()
+	return replicas
+}
+
+func wantValue(t *testing.T, replica *Replica, key, want string) {
+	t.Helper()
+	got, found, err := replica.Get([]byte(key))
+	if err != nil || !found || !bytes.Equal(got, []byte(want)) {
+		t.Fatalf("Get(%q) = (%q, %v, %v), want %q", key, got, found, err, want)
+	}
+}
+
+func wantMissing(t *testing.T, replica *Replica, key string) {
+	t.Helper()
+	if _, found, err := replica.Get([]byte(key)); err != nil || found {
+		t.Fatalf("Get(%q) found = %v, err = %v, want missing", key, found, err)
+	}
+}
+
+func TestWritesReachEveryReplica(t *testing.T) {
+	replicas := newTestReplicas(t)
+	leader := replicas[0]
+
+	if err := leader.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.Put([]byte("b"), []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+
+	wantValue(t, leader, "a", "1")
+	wantValue(t, leader, "b", "2")
+	for _, follower := range replicas[1:] {
+		wantValue(t, follower, "a", "1")
+		wantMissing(t, follower, "b")
+	}
+}
+
+func TestDeleteReportsWhetherKeyExisted(t *testing.T) {
+	leader := newTestReplicas(t)[0]
+	if err := leader.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+
+	existed, err := leader.Delete([]byte("a"))
+	if err != nil || !existed {
+		t.Fatalf("Delete existing = (%v, %v), want (true, nil)", existed, err)
+	}
+	wantMissing(t, leader, "a")
+
+	existed, err = leader.Delete([]byte("a"))
+	if err != nil || existed {
+		t.Fatalf("Delete missing = (%v, %v), want (false, nil)", existed, err)
+	}
+}
+
+func TestInvalidPutIsRejectedBeforeReplication(t *testing.T) {
+	leader := newTestReplicas(t)[0]
+
+	tooLong := bytes.Repeat([]byte("k"), 101)
+	if err := leader.Put(tooLong, []byte("v")); !errors.Is(err, bplustree.ErrKeyTooLong) {
+		t.Fatalf("Put long key err = %v, want ErrKeyTooLong", err)
+	}
+
+	if err := leader.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Put after rejected write = %v, want nil (log must not be stuck)", err)
+	}
+	wantValue(t, leader, "a", "1")
+}
+
+func TestFollowerRejectsWrites(t *testing.T) {
+	follower := newTestReplicas(t)[1]
+	if err := follower.Put([]byte("a"), []byte("1")); !errors.Is(err, raft.ErrNotLeader) {
+		t.Fatalf("Put on follower err = %v, want ErrNotLeader", err)
+	}
+	wantMissing(t, follower, "a")
+}
+
+func TestRangeReadsComeFromLocalDatabase(t *testing.T) {
+	leader := newTestReplicas(t)[0]
+	for _, key := range []string{"a", "b", "c"} {
+		if err := leader.Put([]byte(key), []byte(key+"-value")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entries, err := leader.GetRange([]byte("a"), []byte("b"))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("GetRange = (%v, %v), want 2 entries", entries, err)
+	}
+
+	result, cursor, err := leader.Traverse(nil, 2)
+	if err != nil || len(result.Entries) != 2 || cursor == nil {
+		t.Fatalf("Traverse = (%+v, %v, %v), want 2 entries and a cursor", result, cursor, err)
+	}
+	next, _, err := leader.Continue(cursor)
+	if err != nil || len(next.Entries) != 1 || string(next.Entries[0].Key) != "c" {
+		t.Fatalf("Continue = (%+v, %v), want only c", next, err)
+	}
+}

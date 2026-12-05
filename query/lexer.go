@@ -54,7 +54,6 @@ func lex(line string) ([]token, error) {
 					if err != nil {
 						return nil, syntaxErrorMessage(line, quoteStart, err.Error())
 					}
-					current.Reset()
 					current.WriteString(value)
 				}
 				inQuotes = false
@@ -63,7 +62,9 @@ func lex(line string) ([]token, error) {
 					return nil, syntaxErrorMessage(line, i+1, "expected space after closing quote")
 				}
 			default:
-				current.WriteByte(c)
+				if quoteChar == '\'' {
+					current.WriteByte(c)
+				}
 			}
 			continue
 		}

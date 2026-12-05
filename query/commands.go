@@ -8,10 +8,9 @@ import (
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/config"
-	"github.com/arnasmat/stupi-db/db"
 )
 
-type handler func(database *db.DB, args []string) (string, error)
+type handler func(storage Storage, args []string) (string, error)
 
 type command struct {
 	name          string
@@ -45,7 +44,7 @@ func helpCommand() command {
 	return command{name: "HELP", argsCount: 0, documentation: "HELP", query: queryHelp}
 }
 
-func queryHelp(_ *db.DB, _ []string) (string, error) {
+func queryHelp(_ Storage, _ []string) (string, error) {
 	var documentation []string
 	for _, command := range commands(config.NewManager(config.StageWhileRunning)) {
 		documentation = append(documentation, command.documentation)
@@ -59,9 +58,9 @@ func confGetCommand(configuration config.Manager) command {
 		name:          "CONFGET",
 		argsCount:     1,
 		documentation: "CONFGET <setting>",
-		query: func(database *db.DB, args []string) (string, error) {
+		query: func(storage Storage, args []string) (string, error) {
 			if strings.EqualFold(args[0], config.PageSizeName) {
-				pageSize, err := database.PageSize()
+				pageSize, err := storage.PageSize()
 				if err != nil {
 					return "", err
 				}
@@ -84,7 +83,7 @@ func confSetCommand(configuration config.Manager) command {
 		name:          "CONFSET",
 		argsCount:     2,
 		documentation: "CONFSET <setting> <value>",
-		query: func(_ *db.DB, args []string) (string, error) {
+		query: func(_ Storage, args []string) (string, error) {
 			found, err := configuration.Set(args[0], args[1])
 			if err != nil {
 				return "", err
@@ -102,7 +101,7 @@ func confListCommand(configuration config.Manager) command {
 		name:          "CONFLIST",
 		argsCount:     0,
 		documentation: "CONFLIST",
-		query: func(_ *db.DB, _ []string) (string, error) {
+		query: func(_ Storage, _ []string) (string, error) {
 			var output strings.Builder
 			for _, setting := range configuration.Settings() {
 				value, found, err := configuration.Get(setting.Name)
@@ -126,10 +125,10 @@ func getCommand() command {
 	return command{name: "GET", argsCount: 1, documentation: "GET <key>", query: queryGet}
 }
 
-func queryGet(database *db.DB, args []string) (string, error) {
+func queryGet(storage Storage, args []string) (string, error) {
 	key := args[0]
 
-	value, isFound, err := database.Get([]byte(key))
+	value, isFound, err := storage.Get([]byte(key))
 	if err != nil {
 		return "", fmt.Errorf("get: %w", err)
 	}
@@ -143,11 +142,11 @@ func putCommand() command {
 	return command{name: "PUT", argsCount: 2, documentation: "PUT <key> <value>", query: queryPut}
 }
 
-func queryPut(database *db.DB, args []string) (string, error) {
+func queryPut(storage Storage, args []string) (string, error) {
 	key := args[0]
 	value := args[1]
 
-	err := database.Put([]byte(key), []byte(value))
+	err := storage.Put([]byte(key), []byte(value))
 	if err != nil {
 		return "", fmt.Errorf("put: %w", err)
 	}
@@ -158,10 +157,10 @@ func deleteCommand() command {
 	return command{name: "DEL", argsCount: 1, documentation: "DEL <key>", query: queryDelete}
 }
 
-func queryDelete(database *db.DB, args []string) (string, error) {
+func queryDelete(storage Storage, args []string) (string, error) {
 	key := args[0]
 
-	existed, err := database.Delete([]byte(key))
+	existed, err := storage.Delete([]byte(key))
 	if err != nil {
 		return "", fmt.Errorf("del: %w", err)
 	}
@@ -175,8 +174,8 @@ func getRangeCommand() command {
 	return command{name: "GETRANGE", argsCount: 2, documentation: "GETRANGE <start> <end>", query: queryGetRange}
 }
 
-func queryGetRange(database *db.DB, args []string) (string, error) {
-	entries, err := database.GetRange([]byte(args[0]), []byte(args[1]))
+func queryGetRange(storage Storage, args []string) (string, error) {
+	entries, err := storage.GetRange([]byte(args[0]), []byte(args[1]))
 	if err != nil {
 		return "", fmt.Errorf("getrange: %w", err)
 	}
@@ -187,12 +186,12 @@ func traverseCommand() command {
 	return command{name: "TRAVERSE", argsCount: 2, documentation: "TRAVERSE <start> <page-size>", query: queryTraverse}
 }
 
-func queryTraverse(database *db.DB, args []string) (string, error) {
+func queryTraverse(storage Storage, args []string) (string, error) {
 	pageSize, err := strconv.Atoi(args[1])
 	if err != nil || pageSize <= 0 {
 		return "", bplustree.ErrInvalidPageSize
 	}
-	result, cursor, err := database.Traverse([]byte(args[0]), pageSize)
+	result, cursor, err := storage.Traverse([]byte(args[0]), pageSize)
 	if err != nil {
 		return "", fmt.Errorf("traverse: %w", err)
 	}
@@ -203,12 +202,12 @@ func continueCommand() command {
 	return command{name: "CONTINUE", argsCount: 1, documentation: "CONTINUE <cursor>", query: queryContinue}
 }
 
-func queryContinue(database *db.DB, args []string) (string, error) {
+func queryContinue(storage Storage, args []string) (string, error) {
 	cursor, err := bplustree.Deserialize(args[0])
 	if err != nil {
 		return "", fmt.Errorf("continue: %w", err)
 	}
-	result, nextCursor, err := database.Continue(cursor)
+	result, nextCursor, err := storage.Continue(cursor)
 	if err != nil {
 		return "", fmt.Errorf("continue: %w", err)
 	}

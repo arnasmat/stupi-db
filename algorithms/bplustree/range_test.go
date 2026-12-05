@@ -353,7 +353,7 @@ func TestContinueInvalidCursorDoesNotReadTree(t *testing.T) {
 	if err := tree.Close(); err != nil {
 		t.Fatal(err)
 	}
-	clear(tree.pager.blocks)
+	tree.pager = newPager(tree.file, tree.blockSize)
 	for _, cursor := range []*Cursor{cursor, {}} {
 		next, nextCursor, err := tree.Continue(cursor)
 		if next != nil || nextCursor != nil || !errors.Is(err, ErrInvalidCursor) {
@@ -398,7 +398,7 @@ func TestRangeReadErrorsAndInclusiveEndDoesNotReadBeyondBound(t *testing.T) {
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		t.Fatal(err)
 	}
-	delete(tree.pager.blocks, 2)
+	tree.pager.discardBlock(2)
 	if err := tree.file.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestRangeReadErrorsAndInclusiveEndDoesNotReadBeyondBound(t *testing.T) {
 	if next, nextCursor, err := tree.Continue(cursor); next != nil || nextCursor != nil || !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("Continue read error = (%v, %v, %v)", next, nextCursor, err)
 	}
-	delete(tree.pager.blocks, 1)
+	tree.pager.discardBlock(1)
 	entries, err := tree.GetRange([]byte("ant"), []byte("bee"))
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +428,7 @@ func TestRangeInitialSeekErrors(t *testing.T) {
 	if err := tree.pager.writeModifiedBlocks(); err != nil {
 		t.Fatal(err)
 	}
-	delete(tree.pager.blocks, tree.root)
+	tree.pager.discardBlock(tree.root)
 	if err := tree.file.Close(); err != nil {
 		t.Fatal(err)
 	}

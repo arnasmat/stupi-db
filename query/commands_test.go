@@ -5,27 +5,42 @@ package query
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
-	"github.com/arnasmat/stupi-db/db"
+	"github.com/arnasmat/stupi-db/bplustreestore"
+	"github.com/arnasmat/stupi-db/raft"
+	"github.com/arnasmat/stupi-db/replicated"
+	"github.com/arnasmat/stupi-db/wal"
 )
 
-func newCommandTestEngine(t *testing.T) (*Engine, *db.DB) {
+func newCommandTestEngine(t *testing.T) (*Engine, *bplustreestore.Store) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	database, err := db.Create(t.TempDir(), 8192)
+	dir := t.TempDir()
+	store, err := bplustreestore.Create(dir, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := database.Close(); err != nil && !errors.Is(err, db.ErrClosed) {
+		if err := store.Close(); err != nil && !errors.Is(err, bplustreestore.ErrClosed) {
 			t.Error(err)
 		}
 	})
-	return NewEngine(database), database
+	log, _, err := wal.Open(filepath.Join(dir, "wal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	replica, err := replicated.NewReplica(1, nil, raft.NewMemoryTransport(), store, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica.Node().BecomeLeader()
+	return NewEngine(replica), store
 }
 
 func executeCommand(t *testing.T, engine *Engine, line string) string {
@@ -132,7 +147,7 @@ func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
 }
 
 func TestCommandValidation(t *testing.T) {
-	engine, database := newCommandTestEngine(t)
+	engine, store := newCommandTestEngine(t)
 	for _, test := range []struct {
 		line string
 		err  error
@@ -156,11 +171,11 @@ func TestCommandValidation(t *testing.T) {
 			}
 		})
 	}
-	if err := database.Close(); err != nil {
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range []string{"GETRANGE a z", "TRAVERSE a 2", `CONTINUE "Cursor(2;1;a)"`, "CONFGET PAGESIZE"} {
-		if _, err := engine.Execute(line); !errors.Is(err, db.ErrClosed) {
+		if _, err := engine.Execute(line); !errors.Is(err, bplustreestore.ErrClosed) {
 			t.Fatalf("closed DB Execute(%q): %v", line, err)
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/arnasmat/stupi-db/config"
-	"github.com/arnasmat/stupi-db/db"
 	"github.com/arnasmat/stupi-db/query"
 )
 
@@ -22,8 +21,8 @@ func main() {
 
 func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 	input := bufio.NewReader(in)
-	database, err := db.Open(directory)
-	if errors.Is(err, os.ErrNotExist) {
+	cluster, err := openCluster(directory, clusterSize, false, 0)
+	if errors.Is(err, os.ErrNotExist) && !isFile(directory) {
 		if _, err := fmt.Fprintf(out, "Database %q does not exist. Create it? [y/N] ", directory); err != nil {
 			return err
 		}
@@ -46,7 +45,7 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		if err != nil {
 			return fmt.Errorf("read config: %w", err)
 		}
-		database, err = db.Create(directory, pageSize)
+		cluster, err = openCluster(directory, clusterSize, true, pageSize)
 		if err != nil {
 			return err
 		}
@@ -54,10 +53,15 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, database.Close())
+		err = errors.Join(err, cluster.close())
 	}()
 
-	return runREPL(input, out, query.NewEngine(database), "db> ")
+	return runREPL(input, out, query.NewEngine(cluster.leader), "db> ")
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func runCreateConfig(input *bufio.Reader, out io.Writer) (bool, error) {

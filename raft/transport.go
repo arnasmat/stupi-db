@@ -1,0 +1,9 @@
+package raft
+
+import "errors"
+
+var ErrUnreachable = errors.New("raft: peer unreachable")
+
+type Transport interface {
+	AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error)
+}
