@@ -77,7 +77,7 @@ type Status struct {
 	Term     uint64
 }
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore) (*Node, error) {
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore, appliedIndex uint64) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
 		return nil, fmt.Errorf("raft: load log: %w", err)
@@ -100,6 +100,11 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 
 		waitingProposals: make(map[uint64]*proposalResult),
 	}
+	if appliedIndex > node.lastIndex() {
+		return nil, fmt.Errorf("raft: applied index %d is beyond log end %d", appliedIndex, node.lastIndex())
+	}
+	node.lastApplied = appliedIndex
+	node.commitIndex = appliedIndex
 	lastLogTerm, _ := node.termAt(node.lastIndex())
 	node.currentTerm = max(storedTerm, lastLogTerm)
 	if storedTerm == node.currentTerm {

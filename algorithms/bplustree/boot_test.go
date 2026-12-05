@@ -14,13 +14,14 @@ import (
 	"testing"
 )
 
-func bootBytes(fileVersion byte, blockSize uint32, root, pageCount uint64, level uint32, freeCount uint64, freeIds ...uint64) []byte {
+func bootBytes(fileVersion byte, blockSize uint32, root, pageCount uint64, level uint32, appliedIndex, freeCount uint64, freeIds ...uint64) []byte {
 	content := []byte(bootPrefix)
 	content = append(content, fileVersion)
 	content = binary.LittleEndian.AppendUint32(content, blockSize)
 	content = binary.LittleEndian.AppendUint64(content, root)
 	content = binary.LittleEndian.AppendUint64(content, pageCount)
 	content = binary.LittleEndian.AppendUint32(content, level)
+	content = binary.LittleEndian.AppendUint64(content, appliedIndex)
 	content = binary.LittleEndian.AppendUint64(content, freeCount)
 	for _, id := range freeIds {
 		content = binary.LittleEndian.AppendUint64(content, id)
@@ -28,8 +29,22 @@ func bootBytes(fileVersion byte, blockSize uint32, root, pageCount uint64, level
 	return content
 }
 
+// version1BootBytes builds a boot file in the old layout (no appliedIndex), as
+// left on disk by builds before the format change.
+func version1BootBytes() []byte {
+	content := []byte(bootPrefix)
+	content = append(content, 1)
+	content = binary.LittleEndian.AppendUint32(content, 128)
+	content = binary.LittleEndian.AppendUint64(content, 0)
+	content = binary.LittleEndian.AppendUint64(content, 3)
+	content = binary.LittleEndian.AppendUint32(content, 1)
+	content = binary.LittleEndian.AppendUint64(content, 1)
+	content = binary.LittleEndian.AppendUint64(content, 2)
+	return content
+}
+
 func validBootFixture() []byte {
-	return bootBytes(version, 128, 0, 1, 1, 0)
+	return bootBytes(version, 128, 0, 1, 1, 0, 0)
 }
 
 func writeBootFixture(t *testing.T, treePath string, content []byte) {
@@ -46,22 +61,28 @@ func TestBootRoundTrip(t *testing.T) {
 		longFreeList[i] = pageId(i + 1)
 	}
 	for _, test := range []struct {
-		name      string
-		root      pageId
-		pageCount uint64
-		level     uint32
-		free      freeList
+		name         string
+		root         pageId
+		pageCount    uint64
+		level        uint32
+		appliedIndex uint64
+		free         freeList
 	}{
 		{name: "empty free list", root: 0, pageCount: 1, level: 1},
 		{name: "multiple free pages", root: 2, pageCount: 8, level: 3, free: freeList{1, 7, 3}},
 		{name: "64-bit page IDs", root: 1 << 40, pageCount: 1 << 48, level: 5, free: freeList{1 << 41, 1 << 42}},
 		{name: "free list spans reader buffer", pageCount: 4096, level: 1, free: longFreeList},
+		// A non-zero index with a non-empty free list catches offset mix-ups
+		// between appliedIndex and freeCount, which an all-zero case would hide.
+		{name: "applied index with free pages", root: 3, pageCount: 9, level: 2, appliedIndex: 7, free: freeList{4, 5}},
+		{name: "64-bit applied index", pageCount: 1, level: 1, appliedIndex: 1<<63 + 5},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			file := newTestFile(t)
 			tree := &BpTree{
 				file: file, blockSize: 8192, root: test.root,
 				pageCount: test.pageCount, level: test.level, freeBlocks: test.free,
+				appliedIndex: test.appliedIndex,
 			}
 			if err := tree.writeBoot(); err != nil {
 				t.Fatal(err)
@@ -70,7 +91,7 @@ func TestBootRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := bootHeader{blockSize: 8192, root: test.root, pageCount: test.pageCount, level: test.level}
+			want := bootHeader{blockSize: 8192, root: test.root, pageCount: test.pageCount, level: test.level, appliedIndex: test.appliedIndex}
 			if header != want {
 				t.Errorf("header = %+v, want %+v", header, want)
 			}
@@ -112,13 +133,14 @@ func TestReadBootRejectsMalformedFiles(t *testing.T) {
 		{name: "incomplete header", content: validBootFixture()[:bootHeaderSize-1], want: ErrNotStupiFile},
 		{name: "wrong prefix", content: append([]byte("OTHER"), validBootFixture()[len(bootPrefix):]...), want: ErrNotStupiFile},
 		{name: "old text format", content: []byte("STUPI\n1\n128\n0\n1\n1\n0\n"), want: ErrNotStupiFile},
-		{name: "wrong version", content: bootBytes(version+1, 128, 0, 1, 1, 0), want: ErrInvalidVersion},
-		{name: "zero block size", content: bootBytes(version, 0, 0, 1, 1, 0), want: ErrInvalidBlockSize},
-		{name: "block smaller than leaf header", content: bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0), want: ErrInvalidBlockSize},
-		{name: "missing free page", content: bootBytes(version, 128, 0, 3, 1, 2, 1), want: ErrInvalidFreeCount},
-		{name: "extra free page", content: bootBytes(version, 128, 0, 3, 1, 1, 1, 2), want: ErrInvalidFreeCount},
-		{name: "truncated free page", content: append(bootBytes(version, 128, 0, 3, 1, 1), 1, 2, 3), want: ErrInvalidFreeCount},
-		{name: "corrupted huge free count", content: bootBytes(version, 128, 0, 3, 1, 1<<62), want: ErrInvalidFreeCount},
+		{name: "wrong version", content: bootBytes(version+1, 128, 0, 1, 1, 0, 0), want: ErrInvalidVersion},
+		{name: "version 1 file", content: version1BootBytes(), want: ErrInvalidVersion},
+		{name: "zero block size", content: bootBytes(version, 0, 0, 1, 1, 0, 0), want: ErrInvalidBlockSize},
+		{name: "block smaller than leaf header", content: bootBytes(version, leafNodeHeaderSize-1, 0, 1, 1, 0, 0), want: ErrInvalidBlockSize},
+		{name: "missing free page", content: bootBytes(version, 128, 0, 3, 1, 0, 2, 1), want: ErrInvalidFreeCount},
+		{name: "extra free page", content: bootBytes(version, 128, 0, 3, 1, 0, 1, 1, 2), want: ErrInvalidFreeCount},
+		{name: "truncated free page", content: append(bootBytes(version, 128, 0, 3, 1, 0, 1), 1, 2, 3), want: ErrInvalidFreeCount},
+		{name: "corrupted huge free count", content: bootBytes(version, 128, 0, 3, 1, 0, 1<<62), want: ErrInvalidFreeCount},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tree.db")
