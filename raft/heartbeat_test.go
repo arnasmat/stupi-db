@@ -54,7 +54,7 @@ func TestHeartbeatCatchesUpReconnectedFollower(t *testing.T) {
 func TestHeartbeatOnFollowerSendsNothing(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	follower := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore()))
+	follower := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), 0))
 
 	if err := follower.Heartbeat(); err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestProposeDoesNotReportSuccessWhenANewerLeaderReplacedTheEntry(t *testing.
 		},
 	}
 	machine := newFakeStateMachine()
-	node := mustNode(NewNode(1, []int{2, 3}, transport, machine, newFakeLogStore()))
+	node := mustNode(NewNode(1, []int{2, 3}, transport, machine, newFakeLogStore(), 0))
 	transport.node = node
 	node.currentTerm = 1
 	node.BecomeLeader()
@@ -222,7 +222,7 @@ func TestDeposedLeaderDoesNotCommitFromOldProgress(t *testing.T) {
 	machine := newFakeStateMachine()
 	store := newFakeLogStore()
 	store.entries = logWithTerms(1, 1)
-	node := mustNode(NewNode(1, []int{2, 3, 4, 5}, transport, machine, store))
+	node := mustNode(NewNode(1, []int{2, 3, 4, 5}, transport, machine, store, 0))
 	transport.node = node
 	node.BecomeLeader()
 
@@ -248,8 +248,8 @@ func (transport *callsBackTransport) AppendEntries(peerID int, req AppendEntries
 func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {
 	memory := NewMemoryTransport()
 	callsBack := &callsBackTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, callsBack, newFakeStateMachine(), newFakeLogStore()))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore()))
+	leader := mustNode(NewNode(1, []int{2}, callsBack, newFakeStateMachine(), newFakeLogStore(), 0))
+	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), 0))
 	callsBack.leader = leader
 	memory.Register(leader)
 	memory.Register(follower)
@@ -272,7 +272,7 @@ func TestLeaderDoesNotHoldItsLockWhileSending(t *testing.T) {
 }
 
 func TestFollowerKeepsNewerEntriesWhenAnOlderRequestArrivesLate(t *testing.T) {
-	follower := mustNode(NewNode(2, []int{1}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore()))
+	follower := mustNode(NewNode(2, []int{1}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), 0))
 	longer := AppendEntriesRequest{Term: 1, LeaderID: 1, Entries: logWithTerms(1, 1)}
 	shorter := AppendEntriesRequest{Term: 1, LeaderID: 1, Entries: logWithTerms(1)}
 

@@ -63,7 +63,7 @@ const (
 	leader    role = 2
 )
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore) (*Node, error) {
+func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, appliedIndex uint64) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
 		return nil, fmt.Errorf("raft: load log: %w", err)
@@ -81,6 +81,12 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 
 		waitingProposals: make(map[uint64]*proposalResult),
 	}
+
+	if appliedIndex > node.lastIndex() {
+		return nil, fmt.Errorf("raft: applied index %d is beyond log end %d", appliedIndex, node.lastIndex())
+	}
+	node.lastApplied = appliedIndex
+	node.commitIndex = appliedIndex
 	node.currentTerm, _ = node.termAt(node.lastIndex())
 	return node, nil
 }

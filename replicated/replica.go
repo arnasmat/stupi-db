@@ -21,7 +21,11 @@ type Replica struct {
 }
 
 func NewReplica(id int, peerIDs []int, transport raft.Transport, store *bplustreestore.Store, logStore raft.LogStore) (*Replica, error) {
-	node, err := raft.NewNode(id, peerIDs, transport, store, logStore)
+	applied, err := store.AppliedIndex()
+	if err != nil {
+		return nil, err
+	}
+	node, err := raft.NewNode(id, peerIDs, transport, store, logStore, applied)
 	if err != nil {
 		return nil, err
 	}

@@ -10,16 +10,17 @@ import (
 const (
 	bootPrefix     = "STUPI"
 	bootFileSuffix = ".stupiboot"
-	version        = 1
+	version        = 2
 )
 
-const bootHeaderSize = len(bootPrefix) + 1 + 4 + 8 + 8 + 4 + 8
+const bootHeaderSize = len(bootPrefix) + 1 + 4 + 8 + 8 + 4 + 8 + 8
 
 type bootHeader struct {
-	blockSize uint32
-	root      pageId
-	pageCount uint64
-	level     uint32
+	blockSize    uint32
+	root         pageId
+	pageCount    uint64
+	level        uint32
+	appliedIndex uint64
 }
 
 // todo: bootfile cjr eiks pakeist, nes pakeiciau bp tree formata, kad butu galima arbitrary values laikty
@@ -34,6 +35,7 @@ func (t *BpTree) writeBoot() error {
 	content = binary.LittleEndian.AppendUint64(content, uint64(t.root))
 	content = binary.LittleEndian.AppendUint64(content, t.pageCount)
 	content = binary.LittleEndian.AppendUint32(content, t.level)
+	content = binary.LittleEndian.AppendUint64(content, t.appliedIndex)
 	content = binary.LittleEndian.AppendUint64(content, uint64(len(t.freeBlocks)))
 	for _, id := range t.freeBlocks {
 		content = binary.LittleEndian.AppendUint64(content, uint64(id))
@@ -68,13 +70,14 @@ func readBoot(treeFilePath string) (bootHeader, freeList, error) {
 	content = content[1:]
 
 	header := bootHeader{
-		blockSize: binary.LittleEndian.Uint32(content[0:4]),
-		root:      pageId(binary.LittleEndian.Uint64(content[4:12])),
-		pageCount: binary.LittleEndian.Uint64(content[12:20]),
-		level:     binary.LittleEndian.Uint32(content[20:24]),
+		blockSize:    binary.LittleEndian.Uint32(content[0:4]),
+		root:         pageId(binary.LittleEndian.Uint64(content[4:12])),
+		pageCount:    binary.LittleEndian.Uint64(content[12:20]),
+		level:        binary.LittleEndian.Uint32(content[20:24]),
+		appliedIndex: binary.LittleEndian.Uint64(content[24:32]),
 	}
-	freeCount := binary.LittleEndian.Uint64(content[24:32])
-	freeIds := content[32:]
+	freeCount := binary.LittleEndian.Uint64(content[32:40])
+	freeIds := content[40:]
 
 	if header.blockSize < leafNodeHeaderSize {
 		return bootHeader{}, nil, ErrInvalidBlockSize
