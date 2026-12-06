@@ -30,11 +30,12 @@ type EntryType uint8
 const (
 	EntryPut    EntryType = 1
 	EntryDelete EntryType = 2
+	EntryNoop   EntryType = 3
 )
 
 func (t EntryType) valid() bool {
 	switch t {
-	case EntryPut, EntryDelete:
+	case EntryPut, EntryDelete, EntryNoop:
 		return true
 	}
 	return false

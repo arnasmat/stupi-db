@@ -15,14 +15,15 @@ const invalidPageId pageId = math.MaxUint64
 type pageId uint64
 
 type BpTree struct {
-	mu         sync.RWMutex
-	file       *os.File
-	level      uint32
-	root       pageId
-	pageCount  uint64
-	pager      *pager
-	freeBlocks freeList
-	blockSize  uint32
+	mu           sync.RWMutex
+	file         *os.File
+	level        uint32
+	root         pageId
+	pageCount    uint64
+	pager        *pager
+	freeBlocks   freeList
+	blockSize    uint32
+	appliedIndex uint64
 }
 
 type Entry struct {
@@ -104,13 +105,14 @@ func Open(path string) (*BpTree, error) {
 	pager := newPager(file, header.blockSize)
 
 	tree := &BpTree{
-		file:       file,
-		pager:      pager,
-		pageCount:  header.pageCount,
-		freeBlocks: freeList,
-		root:       header.root,
-		blockSize:  header.blockSize,
-		level:      header.level,
+		file:         file,
+		pager:        pager,
+		pageCount:    header.pageCount,
+		freeBlocks:   freeList,
+		root:         header.root,
+		blockSize:    header.blockSize,
+		level:        header.level,
+		appliedIndex: header.appliedIndex,
 	}
 
 	return tree, nil
@@ -415,4 +417,16 @@ func (t *BpTree) readAndDecodeNode(pageId pageId) (node, error) {
 	}
 
 	return node, nil
+}
+
+func (t *BpTree) AppliedIndex() uint64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.appliedIndex
+}
+
+func (t *BpTree) SetAppliedIndex(i uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.appliedIndex = i
 }

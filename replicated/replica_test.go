@@ -5,6 +5,7 @@ package replicated
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -31,14 +32,16 @@ func newTestReplicas(t *testing.T) []*Replica {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		replica, err := NewReplica(id, peers[id], transport, store, log)
+		replica, err := NewReplica(id, peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 		if err != nil {
 			t.Fatal(err)
 		}
 		transport.Register(replica.Node())
 		replicas = append(replicas, replica)
 	}
-	replicas[0].Node().BecomeLeader()
+	if err := replicas[0].Node().Campaign(); err != nil {
+		t.Fatal(err)
+	}
 	return replicas
 }
 
@@ -136,5 +139,103 @@ func TestRangeReadsComeFromLocalDatabase(t *testing.T) {
 	next, _, err := leader.Continue(cursor)
 	if err != nil || len(next.Entries) != 1 || string(next.Entries[0].Key) != "c" {
 		t.Fatalf("Continue = (%+v, %v), want only c", next, err)
+	}
+}
+
+// singleNode opens a one-node cluster in dir, so writes commit without peers.
+func singleNode(t *testing.T, dir string, create bool) (*Replica, *bplustreestore.Store, *wal.WAL) {
+	t.Helper()
+	var store *bplustreestore.Store
+	var err error
+	if create {
+		store, err = bplustreestore.Create(dir, 8192)
+	} else {
+		store, err = bplustreestore.Open(dir)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _, err := wal.Open(filepath.Join(dir, "wal.db"))
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	replica, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	if err != nil {
+		_ = store.Close()
+		_ = log.Close()
+		t.Fatal(err)
+	}
+	if err := replica.Node().Campaign(); err != nil {
+		_ = store.Close()
+		_ = log.Close()
+		t.Fatal(err)
+	}
+	return replica, store, log
+}
+
+func TestRestartResumesFromAppliedIndex(t *testing.T) {
+	dir := t.TempDir()
+	replica, store, log := singleNode(t, dir, true)
+	for _, key := range []string{"a", "b", "c"} {
+		if err := replica.Put([]byte(key), []byte(key+"-value")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(store.Close(), log.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Log: 1 no-op (term 1), 2-4 puts, 5 no-op from winning term 2 after the restart.
+	replica, store, log = singleNode(t, dir, false)
+	t.Cleanup(func() { _ = store.Close(); _ = log.Close() })
+	if applied, err := store.AppliedIndex(); err != nil || applied != 5 {
+		t.Fatalf("AppliedIndex after restart = (%d, %v), want 5", applied, err)
+	}
+	// Data is readable before any heartbeat: nothing needs replaying.
+	for _, key := range []string{"a", "b", "c"} {
+		wantValue(t, replica, key, key+"-value")
+	}
+
+	if err := replica.Put([]byte("d"), []byte("d-value")); err != nil {
+		t.Fatal(err)
+	}
+	wantValue(t, replica, "d", "d-value")
+	if applied, err := store.AppliedIndex(); err != nil || applied != 6 {
+		t.Fatalf("AppliedIndex after new write = (%d, %v), want 6", applied, err)
+	}
+}
+
+// If the WAL is lost while the tree is kept, new writes would get indexes the
+// tree already counts as applied and be silently dropped. The replica must
+// refuse to start instead.
+func TestNewReplicaRefusesTreeAheadOfLog(t *testing.T) {
+	dir := t.TempDir()
+	replica, store, log := singleNode(t, dir, true)
+	for _, key := range []string{"a", "b"} {
+		if err := replica.Put([]byte(key), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(store.Close(), log.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "wal.db")); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := bplustreestore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	log, _, err = wal.Open(filepath.Join(dir, "wal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	if _, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db"))); err == nil {
+		t.Fatal("NewReplica started with a tree ahead of an empty WAL")
 	}
 }

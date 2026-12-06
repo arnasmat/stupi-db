@@ -56,7 +56,7 @@ func runCLI(in io.Reader, out io.Writer, directory string) (err error) {
 		err = errors.Join(err, cluster.close())
 	}()
 
-	return runREPL(input, out, query.NewEngine(cluster.leader), "db> ")
+	return runREPL(input, out, query.NewEngine(cluster), "db> ")
 }
 
 func isFile(path string) bool {

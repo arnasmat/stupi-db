@@ -45,6 +45,22 @@ func (t *MemoryTransport) AppendEntries(peerID int, req AppendEntriesRequest) (A
 	return peer.HandleAppendEntries(req), nil
 }
 
+func (t *MemoryTransport) RequestVote(peerID int, req RequestVoteRequest) (RequestVoteResponse, error) {
+	peer, err := t.reachablePeer(peerID, req.CandidateID)
+	if err != nil {
+		return RequestVoteResponse{}, err
+	}
+	return peer.HandleRequestVote(req), nil
+}
+
+func (t *MemoryTransport) TimeoutNow(peerID int, req TimeoutNowRequest) error {
+	peer, err := t.reachablePeer(peerID, req.LeaderID)
+	if err != nil {
+		return err
+	}
+	return peer.HandleTimeoutNow(req)
+}
+
 func (t *MemoryTransport) reachablePeer(peerID, senderID int) (*Node, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
