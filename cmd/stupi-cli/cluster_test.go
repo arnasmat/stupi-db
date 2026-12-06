@@ -78,7 +78,7 @@ func wantKeysOnEveryNode(t *testing.T, directory string, size int, keys ...strin
 func TestEveryNodeHasTheLastWriteAfterQuit(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "stupi.db")
 
-	runSession(t, directory, "yes\nPUT a 1\nPUT b 2\nquit\n")
+	runSession(t, directory, "yes\nCREATE\nPUT a 1\nPUT b 2\nquit\n")
 
 	wantKeysOnEveryNode(t, directory, clusterSize, "a", "b")
 }
@@ -86,7 +86,7 @@ func TestEveryNodeHasTheLastWriteAfterQuit(t *testing.T) {
 func TestEveryNodeStaysInSyncAcrossRestarts(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "stupi.db")
 
-	runSession(t, directory, "yes\nPUT a 1\nquit\n")
+	runSession(t, directory, "yes\nCREATE\nPUT a 1\nquit\n")
 	runSession(t, directory, "PUT b 2\nDEL a\nquit\n")
 
 	wantKeysOnEveryNode(t, directory, clusterSize, "b")
@@ -99,7 +99,7 @@ func TestEveryNodeStaysInSyncAcrossRestarts(t *testing.T) {
 
 func TestRaftLogIsTheOnlyLogOnDisk(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "stupi.db")
-	runSession(t, directory, "yes\nPUT a 1\nquit\n")
+	runSession(t, directory, "yes\nCREATE\nPUT a 1\nquit\n")
 
 	nodeDirectory := filepath.Join(directory, "node1")
 	log, entries, err := wal.Open(filepath.Join(nodeDirectory, logFileName))
@@ -134,7 +134,7 @@ func TestRaftLogIsTheOnlyLogOnDisk(t *testing.T) {
 func TestOpenClusterWorksForAnyClusterSize(t *testing.T) {
 	const size = 5
 	directory := t.TempDir()
-	cluster, err := openCluster(directory, size, true)
+	cluster, err := openCluster(directory, size, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestOpenClusterClosesOpenedReplicasWhenOneFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := openCluster(directory, 3, false); !errors.Is(err, os.ErrNotExist) {
+	if _, err := openCluster(directory, 3, false, 0); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("openCluster err = %v, want os.ErrNotExist for the missing node2", err)
 	}
 	if err := os.RemoveAll(directory); err != nil {
@@ -194,7 +194,7 @@ func leaderID(t *testing.T, cluster *runningCluster) int {
 }
 
 func TestClusterElectsItsOwnLeader(t *testing.T) {
-	cluster, err := openCluster(t.TempDir(), clusterSize, true)
+	cluster, err := openCluster(t.TempDir(), clusterSize, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestClusterElectsItsOwnLeader(t *testing.T) {
 
 func TestWritesContinueAfterTheLeaderIsDisconnected(t *testing.T) {
 	directory := t.TempDir()
-	cluster, err := openCluster(directory, clusterSize, true)
+	cluster, err := openCluster(directory, clusterSize, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestWritesContinueAfterTheLeaderIsDisconnected(t *testing.T) {
 }
 
 func TestWriteFailsWithoutAMajority(t *testing.T) {
-	cluster, err := openCluster(t.TempDir(), clusterSize, true)
+	cluster, err := openCluster(t.TempDir(), clusterSize, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestWriteFailsWithoutAMajority(t *testing.T) {
 }
 
 func TestReadsRotateAcrossEveryReplica(t *testing.T) {
-	cluster, err := openCluster(t.TempDir(), clusterSize, true)
+	cluster, err := openCluster(t.TempDir(), clusterSize, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestReadsRotateAcrossEveryReplica(t *testing.T) {
 
 func TestLeaderCommandMovesLeadership(t *testing.T) {
 	directory := t.TempDir()
-	cluster, err := openCluster(directory, clusterSize, true)
+	cluster, err := openCluster(directory, clusterSize, true, 8192)
 	if err != nil {
 		t.Fatal(err)
 	}

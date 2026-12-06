@@ -8,6 +8,7 @@ import (
 )
 
 type readOnlyStore interface {
+	PageSize() (uint32, error)
 	Get(key []byte) ([]byte, bool, error)
 	GetRange(startKey, endKey []byte) ([]bplustree.Entry, error)
 	Traverse(startKey []byte, pageSize int) (*bplustree.TraversalResult, *bplustree.Cursor, error)
@@ -34,6 +35,10 @@ func NewReplica(id int, peerIDs []int, transport raft.Transport, store *bplustre
 
 func (replica *Replica) Node() *raft.Node {
 	return replica.node
+}
+
+func (replica *Replica) PageSize() (uint32, error) {
+	return replica.store.PageSize()
 }
 
 func (replica *Replica) Get(key []byte) ([]byte, bool, error) {

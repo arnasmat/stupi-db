@@ -131,6 +131,15 @@ func (store *Store) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResu
 	return store.tree.Continue(cursor)
 }
 
+func (store *Store) PageSize() (uint32, error) {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.tree == nil {
+		return 0, ErrClosed
+	}
+	return store.tree.BlockSize(), nil
+}
+
 func (store *Store) ValidatePut(key, value []byte) error {
 	store.mu.RLock()
 	defer store.mu.RUnlock()

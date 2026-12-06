@@ -41,11 +41,11 @@ type runningCluster struct {
 	tickLoops   sync.WaitGroup
 }
 
-func openCluster(directory string, size int, create bool) (*runningCluster, error) {
+func openCluster(directory string, size int, create bool, pageSize uint32) (*runningCluster, error) {
 	cluster := &runningCluster{transport: raft.NewMemoryTransport()}
 
 	for id := 1; id <= size; id++ {
-		files, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create)
+		files, err := openNodeFiles(filepath.Join(directory, fmt.Sprintf("node%d", id)), create, pageSize)
 		if err != nil {
 			return nil, errors.Join(err, closeAll(cluster.files))
 		}
@@ -124,6 +124,10 @@ func (cluster *runningCluster) anyReplica() *replicated.Replica {
 	return replica
 }
 
+func (cluster *runningCluster) PageSize() (uint32, error) {
+	return cluster.replicas[0].PageSize()
+}
+
 func (cluster *runningCluster) Get(key []byte) ([]byte, bool, error) {
 	return cluster.anyReplica().Get(key)
 }
@@ -156,8 +160,8 @@ func (cluster *runningCluster) Delete(key []byte) (bool, error) {
 	return leader.Delete(key)
 }
 
-func openNodeFiles(nodeDirectory string, create bool) (nodeFiles, error) {
-	store, err := openStore(nodeDirectory, create)
+func openNodeFiles(nodeDirectory string, create bool, pageSize uint32) (nodeFiles, error) {
+	store, err := openStore(nodeDirectory, create, pageSize)
 	if err != nil {
 		return nodeFiles{}, err
 	}
@@ -169,9 +173,9 @@ func openNodeFiles(nodeDirectory string, create bool) (nodeFiles, error) {
 	return nodeFiles{store: store, log: log, terms: terms}, nil
 }
 
-func openStore(nodeDirectory string, create bool) (*bplustreestore.Store, error) {
+func openStore(nodeDirectory string, create bool, pageSize uint32) (*bplustreestore.Store, error) {
 	if create {
-		return bplustreestore.Create(nodeDirectory, 8192)
+		return bplustreestore.Create(nodeDirectory, pageSize)
 	}
 	return bplustreestore.Open(nodeDirectory)
 }

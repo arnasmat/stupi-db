@@ -3,6 +3,8 @@ package query
 import (
 	"errors"
 	"fmt"
+
+	"github.com/arnasmat/stupi-db/config"
 )
 
 var (
@@ -18,7 +20,7 @@ type Engine struct {
 func NewEngine(storage Storage) *Engine {
 	return &Engine{
 		storage:  storage,
-		commands: commands(),
+		commands: commands(config.NewManager(config.StageWhileRunning)),
 	}
 }
 
