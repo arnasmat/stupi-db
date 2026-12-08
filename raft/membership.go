@@ -14,6 +14,7 @@ var (
 	ErrNotEmpty               = errors.New("raft: node already has data, only an empty node can join a cluster")
 	ErrMembershipChangeActive = errors.New("raft: another membership change is still in progress")
 	ErrRemovingLeader         = errors.New("raft: cannot remove the leader, make another node the leader first")
+	ErrCannotKeepUp           = errors.New("raft: the new node cannot keep up with the writes, try again when the cluster is less busy")
 )
 
 type MembershipTransport interface {
@@ -149,18 +150,27 @@ func (node *Node) RemoveMember(id int) error {
 	return nil
 }
 
+const maxCatchUpRounds = 10
+
 func (node *Node) catchUp(peerID int, term uint64) error {
-	for node.matchIndex[peerID] < node.lastIndex() {
-		before := node.matchIndex[peerID]
-		node.replicateTo(peerID)
-		if node.role != leader || node.currentTerm != term {
-			return ErrNotLeader
+	for range maxCatchUpRounds {
+		target := node.lastIndex()
+		for node.matchIndex[peerID] < target {
+			before := node.matchIndex[peerID]
+			node.replicateTo(peerID)
+			if node.role != leader || node.currentTerm != term {
+				return ErrNotLeader
+			}
+			if node.matchIndex[peerID] == before {
+				return fmt.Errorf("raft: node %d stopped responding while catching up", peerID)
+			}
 		}
-		if node.matchIndex[peerID] == before {
-			return fmt.Errorf("raft: node %d stopped responding while catching up", peerID)
+		missing := node.log[node.matchIndex[peerID]:]
+		if batchLength(missing) == len(missing) {
+			return nil
 		}
 	}
-	return nil
+	return ErrCannotKeepUp
 }
 
 func (node *Node) appendMembership(members map[int]string) (uint64, error) {

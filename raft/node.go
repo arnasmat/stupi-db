@@ -410,14 +410,18 @@ func (node *Node) requestFor(peerID int) AppendEntriesRequest {
 const maxBatchBytes = 1 << 20
 
 func batch(entries []wal.Entry) []wal.Entry {
+	return slices.Clone(entries[:batchLength(entries)])
+}
+
+func batchLength(entries []wal.Entry) int {
 	size := 0
 	for i, entry := range entries {
 		size += len(entry.Key) + len(entry.Value)
 		if i > 0 && size > maxBatchBytes {
-			return slices.Clone(entries[:i])
+			return i
 		}
 	}
-	return slices.Clone(entries)
+	return len(entries)
 }
 
 func (node *Node) recordMatch(peerID int, index uint64) {

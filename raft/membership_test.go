@@ -563,3 +563,83 @@ func TestNodeRemovedWhileDownCannotDisruptTheCluster(t *testing.T) {
 		t.Fatalf("leader = %v in term %d, want still leader in term %d", leader.Status().IsLeader, leader.Status().Term, term)
 	}
 }
+
+type writesDuringCatchUp struct {
+	*MemoryTransport
+	leader    *Node
+	joiner    int
+	values    [][]byte
+	remaining int
+	written   int
+	writing   bool
+	writeErr  error
+}
+
+func (transport *writesDuringCatchUp) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
+	if peerID == transport.joiner && transport.writing {
+		return AppendEntriesResponse{}, ErrUnreachable
+	}
+	if _, joined := transport.leader.Members()[transport.joiner]; peerID == transport.joiner && transport.remaining != 0 && !joined {
+		transport.writing = true
+		transport.remaining--
+		for _, value := range transport.values {
+			if _, err := transport.leader.Propose(wal.EntryPut, fmt.Appendf(nil, "during-%d", transport.written), value); err != nil && transport.writeErr == nil {
+				transport.writeErr = err
+			}
+			transport.written++
+		}
+		transport.writing = false
+	}
+	return transport.MemoryTransport.AppendEntries(peerID, req)
+}
+
+func newBusyLeader(t *testing.T, values [][]byte, remaining int) (*Node, *fakeStateMachine, *writesDuringCatchUp) {
+	t.Helper()
+	memory := NewMemoryTransport()
+	transport := &writesDuringCatchUp{MemoryTransport: memory, joiner: 2, values: values, remaining: remaining}
+	leader := mustNode(NewNode(1, address(1), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
+	memory.Register(leader)
+	_, joinerMachine := newSoloNode(t, memory, 2, newFakeLogStore())
+	mustLead(t, leader)
+	mustPut(t, leader, "before")
+	transport.leader = leader
+	return leader, joinerMachine, transport
+}
+
+func TestAddMemberCatchesUpWritesMadeDuringCatchUp(t *testing.T) {
+	values := [][]byte{[]byte("v"), []byte("v"), []byte("v")}
+	leader, joinerMachine, transport := newBusyLeader(t, values, 5)
+
+	if _, err := leader.AddMember(address(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+
+	if transport.writeErr != nil || transport.written == 0 {
+		t.Fatalf("wrote %d values during catch-up (error %v), want some", transport.written, transport.writeErr)
+	}
+	wantMembers(t, leader, 1, 2)
+	for i := range transport.written {
+		if key := fmt.Sprintf("during-%d", i); !joinerMachine.keys[key] {
+			t.Fatalf("joined node is missing %q, written while it was catching up", key)
+		}
+	}
+}
+
+func TestAddMemberGivesUpOnANodeThatCannotKeepUp(t *testing.T) {
+	value := make([]byte, maxBatchBytes/64)
+	values := slices.Repeat([][]byte{value}, 64)
+	leader, _, transport := newBusyLeader(t, values, -1)
+
+	_, err := leader.AddMember(address(2))
+
+	if !errors.Is(err, ErrCannotKeepUp) {
+		t.Fatalf("AddMember = %v, want ErrCannotKeepUp instead of chasing the writes forever", err)
+	}
+	if transport.writeErr != nil {
+		t.Fatalf("write during catch-up: %v", transport.writeErr)
+	}
+	wantMembers(t, leader, 1)
+}
