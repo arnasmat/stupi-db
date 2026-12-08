@@ -19,7 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	KV_Execute_FullMethodName = "/kv.KV/Execute"
+	KV_Execute_FullMethodName  = "/kv.KV/Execute"
+	KV_PageSize_FullMethodName = "/kv.KV/PageSize"
 )
 
 // KVClient is the client API for KV service.
@@ -27,6 +28,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type KVClient interface {
 	Execute(ctx context.Context, in *ExecuteRequest, opts ...grpc.CallOption) (*ExecuteResponse, error)
+	PageSize(ctx context.Context, in *PageSizeRequest, opts ...grpc.CallOption) (*PageSizeResponse, error)
 }
 
 type kVClient struct {
@@ -47,11 +49,22 @@ func (c *kVClient) Execute(ctx context.Context, in *ExecuteRequest, opts ...grpc
 	return out, nil
 }
 
+func (c *kVClient) PageSize(ctx context.Context, in *PageSizeRequest, opts ...grpc.CallOption) (*PageSizeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PageSizeResponse)
+	err := c.cc.Invoke(ctx, KV_PageSize_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // KVServer is the server API for KV service.
 // All implementations must embed UnimplementedKVServer
 // for forward compatibility.
 type KVServer interface {
 	Execute(context.Context, *ExecuteRequest) (*ExecuteResponse, error)
+	PageSize(context.Context, *PageSizeRequest) (*PageSizeResponse, error)
 	mustEmbedUnimplementedKVServer()
 }
 
@@ -64,6 +77,9 @@ type UnimplementedKVServer struct{}
 
 func (UnimplementedKVServer) Execute(context.Context, *ExecuteRequest) (*ExecuteResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Execute not implemented")
+}
+func (UnimplementedKVServer) PageSize(context.Context, *PageSizeRequest) (*PageSizeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PageSize not implemented")
 }
 func (UnimplementedKVServer) mustEmbedUnimplementedKVServer() {}
 func (UnimplementedKVServer) testEmbeddedByValue()            {}
@@ -104,6 +120,24 @@ func _KV_Execute_Handler(srv interface{}, ctx context.Context, dec func(interfac
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KV_PageSize_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PageSizeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KVServer).PageSize(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KV_PageSize_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KVServer).PageSize(ctx, req.(*PageSizeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // KV_ServiceDesc is the grpc.ServiceDesc for KV service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -114,6 +148,10 @@ var KV_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Execute",
 			Handler:    _KV_Execute_Handler,
+		},
+		{
+			MethodName: "PageSize",
+			Handler:    _KV_PageSize_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

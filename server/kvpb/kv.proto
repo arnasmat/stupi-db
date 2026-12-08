@@ -6,6 +6,7 @@ option go_package = "github.com/arnasmat/stupi-db/server/kvpb";
 
 service KV {
   rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+  rpc PageSize(PageSizeRequest) returns (PageSizeResponse);
 }
 
 message ExecuteRequest {
@@ -16,4 +17,10 @@ message ExecuteRequest {
 message ExecuteResponse {
   string output = 1;
   string error = 2;
+}
+
+message PageSizeRequest {}
+
+message PageSizeResponse {
+  uint32 page_size = 1;
 }

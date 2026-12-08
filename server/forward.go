@@ -34,6 +34,18 @@ func (forwarder *forwarder) execute(ctx context.Context, leaderAddress, line str
 	return resp, nil
 }
 
+func (forwarder *forwarder) pageSize(ctx context.Context, address string) (uint32, error) {
+	connection, err := forwarder.connection(address)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := kvpb.NewKVClient(connection).PageSize(ctx, &kvpb.PageSizeRequest{})
+	if err != nil {
+		return 0, fmt.Errorf("%s did not answer: %s", address, status.Convert(err).Message())
+	}
+	return resp.GetPageSize(), nil
+}
+
 func (forwarder *forwarder) connection(address string) (*grpc.ClientConn, error) {
 	forwarder.mu.Lock()
 	defer forwarder.mu.Unlock()
@@ -42,7 +54,7 @@ func (forwarder *forwarder) connection(address string) (*grpc.ClientConn, error)
 	}
 	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		return nil, fmt.Errorf("connect to leader %s: %w", address, err)
+		return nil, fmt.Errorf("connect to %s: %w", address, err)
 	}
 	forwarder.connections[address] = connection
 	return connection, nil

@@ -125,6 +125,86 @@ func (x *ExecuteResponse) GetError() string {
 	return ""
 }
 
+type PageSizeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PageSizeRequest) Reset() {
+	*x = PageSizeRequest{}
+	mi := &file_kv_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PageSizeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PageSizeRequest) ProtoMessage() {}
+
+func (x *PageSizeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PageSizeRequest.ProtoReflect.Descriptor instead.
+func (*PageSizeRequest) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{2}
+}
+
+type PageSizeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PageSize      uint32                 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PageSizeResponse) Reset() {
+	*x = PageSizeResponse{}
+	mi := &file_kv_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PageSizeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PageSizeResponse) ProtoMessage() {}
+
+func (x *PageSizeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PageSizeResponse.ProtoReflect.Descriptor instead.
+func (*PageSizeResponse) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PageSizeResponse) GetPageSize() uint32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
 var File_kv_proto protoreflect.FileDescriptor
 
 const file_kv_proto_rawDesc = "" +
@@ -135,9 +215,13 @@ const file_kv_proto_rawDesc = "" +
 	"\tforwarded\x18\x02 \x01(\bR\tforwarded\"?\n" +
 	"\x0fExecuteResponse\x12\x16\n" +
 	"\x06output\x18\x01 \x01(\tR\x06output\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error28\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\x11\n" +
+	"\x0fPageSizeRequest\"/\n" +
+	"\x10PageSizeResponse\x12\x1b\n" +
+	"\tpage_size\x18\x01 \x01(\rR\bpageSize2o\n" +
 	"\x02KV\x122\n" +
-	"\aExecute\x12\x12.kv.ExecuteRequest\x1a\x13.kv.ExecuteResponseB*Z(github.com/arnasmat/stupi-db/server/kvpbb\x06proto3"
+	"\aExecute\x12\x12.kv.ExecuteRequest\x1a\x13.kv.ExecuteResponse\x125\n" +
+	"\bPageSize\x12\x13.kv.PageSizeRequest\x1a\x14.kv.PageSizeResponseB*Z(github.com/arnasmat/stupi-db/server/kvpbb\x06proto3"
 
 var (
 	file_kv_proto_rawDescOnce sync.Once
@@ -151,16 +235,20 @@ func file_kv_proto_rawDescGZIP() []byte {
 	return file_kv_proto_rawDescData
 }
 
-var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_kv_proto_goTypes = []any{
-	(*ExecuteRequest)(nil),  // 0: kv.ExecuteRequest
-	(*ExecuteResponse)(nil), // 1: kv.ExecuteResponse
+	(*ExecuteRequest)(nil),   // 0: kv.ExecuteRequest
+	(*ExecuteResponse)(nil),  // 1: kv.ExecuteResponse
+	(*PageSizeRequest)(nil),  // 2: kv.PageSizeRequest
+	(*PageSizeResponse)(nil), // 3: kv.PageSizeResponse
 }
 var file_kv_proto_depIdxs = []int32{
 	0, // 0: kv.KV.Execute:input_type -> kv.ExecuteRequest
-	1, // 1: kv.KV.Execute:output_type -> kv.ExecuteResponse
-	1, // [1:2] is the sub-list for method output_type
-	0, // [0:1] is the sub-list for method input_type
+	2, // 1: kv.KV.PageSize:input_type -> kv.PageSizeRequest
+	1, // 2: kv.KV.Execute:output_type -> kv.ExecuteResponse
+	3, // 3: kv.KV.PageSize:output_type -> kv.PageSizeResponse
+	2, // [2:4] is the sub-list for method output_type
+	0, // [0:2] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -177,7 +265,7 @@ func file_kv_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kv_proto_rawDesc), len(file_kv_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

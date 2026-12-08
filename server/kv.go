@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/arnasmat/stupi-db/query"
 	"github.com/arnasmat/stupi-db/raft"
@@ -14,10 +16,12 @@ import (
 
 var errNoLeader = errors.New("no leader right now (an election is probably running), try again")
 
+const pageSizeTimeout = 2 * time.Second
+
 type kvServer struct {
 	kvpb.UnimplementedKVServer
 	engine    *query.Engine
-	node      *raft.Node
+	replica   *replicated.Replica
 	forwarder *forwarder
 }
 
@@ -32,8 +36,17 @@ func (server *kvServer) Execute(ctx context.Context, req *kvpb.ExecuteRequest) (
 	return &kvpb.ExecuteResponse{Output: output}, nil
 }
 
+func (server *kvServer) PageSize(context.Context, *kvpb.PageSizeRequest) (*kvpb.PageSizeResponse, error) {
+	pageSize, err := server.replica.PageSize()
+	if err != nil {
+		return nil, err
+	}
+	return &kvpb.PageSizeResponse{PageSize: pageSize}, nil
+}
+
 func (server *kvServer) forwardToLeader(ctx context.Context, line string) (*kvpb.ExecuteResponse, error) {
-	leaderAddress := server.node.Members()[server.node.Status().LeaderID]
+	node := server.replica.Node()
+	leaderAddress := node.Members()[node.Status().LeaderID]
 	if leaderAddress == "" {
 		return &kvpb.ExecuteResponse{Error: errNoLeader.Error()}, nil
 	}
@@ -46,6 +59,7 @@ func (server *kvServer) forwardToLeader(ctx context.Context, line string) (*kvpb
 
 type nodeStorage struct {
 	*replicated.Replica
+	forwarder *forwarder
 }
 
 func (storage nodeStorage) TransferLeadership(nodeID int) error {
@@ -53,7 +67,30 @@ func (storage nodeStorage) TransferLeadership(nodeID int) error {
 }
 
 func (storage nodeStorage) AddNode(address string) (int, error) {
+	if !storage.Node().Status().IsLeader {
+		return 0, raft.ErrNotLeader
+	}
+	if err := storage.checkPageSize(address); err != nil {
+		return 0, err
+	}
 	return storage.Node().AddMember(address)
+}
+
+func (storage nodeStorage) checkPageSize(address string) error {
+	own, err := storage.PageSize()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pageSizeTimeout)
+	defer cancel()
+	theirs, err := storage.forwarder.pageSize(ctx, address)
+	if err != nil {
+		return err
+	}
+	if theirs != own {
+		return fmt.Errorf("%s uses page size %d but the cluster uses %d, delete its data and restart it with -page-size %d", address, theirs, own, own)
+	}
+	return nil
 }
 
 func (storage nodeStorage) RemoveNode(nodeID int) error {

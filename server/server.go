@@ -98,8 +98,8 @@ func Start(cfg Config) (_ *Server, err error) {
 	server.grpcServer = grpc.NewServer()
 	grpctransport.Register(server.grpcServer, server.replica.Node())
 	kvpb.RegisterKVServer(server.grpcServer, &kvServer{
-		engine:    query.NewEngine(nodeStorage{server.replica}),
-		node:      server.replica.Node(),
+		engine:    query.NewEngine(nodeStorage{Replica: server.replica, forwarder: forwarder}),
+		replica:   server.replica,
 		forwarder: forwarder,
 	})
 	go func() { _ = server.grpcServer.Serve(listener) }()

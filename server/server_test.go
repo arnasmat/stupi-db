@@ -252,3 +252,37 @@ func TestPageSizeIsUsedOnlyWhenCreatingTheDatabase(t *testing.T) {
 		t.Fatalf("PageSize after reopening = %d, %v, want the original 4096", got, err)
 	}
 }
+
+func startNodeWithPageSize(t *testing.T, pageSize uint32) *Server {
+	t.Helper()
+	server, err := Start(Config{Dir: t.TempDir(), Listen: "127.0.0.1:0", PageSize: pageSize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	return server
+}
+
+func TestAddNodeRefusesADifferentPageSize(t *testing.T) {
+	leader := startNodeWithPageSize(t, 4096)
+	other := startNodeWithPageSize(t, 16384)
+	waitForLeader(t, leader)
+
+	resp := execute(t, leader.Address(), "ADDNODE "+other.Address())
+	if !strings.Contains(resp.GetError(), "page size 16384 but the cluster uses 4096") {
+		t.Fatalf("ADDNODE error = %q, want a page size mismatch", resp.GetError())
+	}
+	if members := leader.Node().Members(); len(members) != 1 {
+		t.Fatalf("members = %v, want only the leader", members)
+	}
+}
+
+func TestAddNodeAcceptsTheSamePageSize(t *testing.T) {
+	leader := startNodeWithPageSize(t, 4096)
+	other := startNodeWithPageSize(t, 4096)
+	waitForLeader(t, leader)
+
+	if resp := execute(t, leader.Address(), "ADDNODE "+other.Address()); resp.GetError() != "" {
+		t.Fatalf("ADDNODE failed: %s", resp.GetError())
+	}
+}
