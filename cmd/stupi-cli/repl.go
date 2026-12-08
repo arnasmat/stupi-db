@@ -5,17 +5,18 @@ import (
 	"fmt"
 	"io"
 	"strings"
-
-	"github.com/arnasmat/stupi-db/query"
 )
 
-func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) error {
+type session interface {
+	Execute(line string) (string, error)
+	Prompt() string
+}
+
+func runREPL(in io.Reader, out io.Writer, session session) error {
 	scanner := bufio.NewScanner(in)
 	for {
-		if prompt != "" {
-			if _, err := fmt.Fprint(out, prompt); err != nil {
-				return fmt.Errorf("write output: %w", err)
-			}
+		if _, err := fmt.Fprint(out, session.Prompt()); err != nil {
+			return fmt.Errorf("write output: %w", err)
 		}
 		if !scanner.Scan() {
 			break
@@ -25,7 +26,7 @@ func runREPL(in io.Reader, out io.Writer, engine *query.Engine, prompt string) e
 			break
 		}
 
-		output, err := engine.Execute(line)
+		output, err := session.Execute(line)
 		if err != nil {
 			if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
 				return fmt.Errorf("write output: %w", writeErr)

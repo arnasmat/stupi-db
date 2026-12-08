@@ -15,3 +15,15 @@ type Storage interface {
 type leadershipTransferer interface {
 	TransferLeadership(nodeID int) error
 }
+
+type NodeInfo struct {
+	ID       int
+	Address  string
+	IsLeader bool
+	IsSelf   bool
+}
+
+type clusterManager interface {
+	AddNode(address string) (nodeID int, err error)
+	Nodes() []NodeInfo
+}

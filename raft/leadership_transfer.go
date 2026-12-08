@@ -3,7 +3,6 @@ package raft
 import (
 	"errors"
 	"fmt"
-	"slices"
 )
 
 var ErrTransferFailed = errors.New("raft: leadership transfer failed, the current leader stays")
@@ -18,7 +17,7 @@ func (node *Node) TransferLeadership(targetID int) error {
 	if targetID == node.id {
 		return nil
 	}
-	if !slices.Contains(node.peerIDs, targetID) {
+	if _, isMember := node.members[targetID]; !isMember {
 		return fmt.Errorf("%w: unknown node %d", ErrTransferFailed, targetID)
 	}
 	if node.transferringTo != nobody {

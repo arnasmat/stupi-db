@@ -31,11 +31,12 @@ const (
 	EntryPut    EntryType = 1
 	EntryDelete EntryType = 2
 	EntryNoop   EntryType = 3
+	EntryConfig EntryType = 4
 )
 
 func (t EntryType) valid() bool {
 	switch t {
-	case EntryPut, EntryDelete, EntryNoop:
+	case EntryPut, EntryDelete, EntryNoop, EntryConfig:
 		return true
 	}
 	return false

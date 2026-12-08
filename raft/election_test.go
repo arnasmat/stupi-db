@@ -100,7 +100,7 @@ func TestVoteRules(t *testing.T) {
 			store := newFakeLogStore()
 			store.entries = logWithTerms(tt.logTerms...)
 			terms := &fakeTermStore{term: tt.term, votedFor: tt.votedFor}
-			node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), store, terms, 0))
+			node := mustNode(NewNode(1, "", []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), store, terms, 0))
 
 			resp := node.HandleRequestVote(tt.req)
 
@@ -142,7 +142,7 @@ func TestLeaderDoesNotVoteInItsOwnTerm(t *testing.T) {
 
 func TestVoteIsNotGrantedWhenSavingFails(t *testing.T) {
 	terms := &fakeTermStore{term: 1, failWith: errors.New("disk full")}
-	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), terms, 0))
+	node := mustNode(NewNode(1, "", []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), terms, 0))
 
 	resp := node.HandleRequestVote(RequestVoteRequest{Term: 2, CandidateID: 2})
 
@@ -154,12 +154,12 @@ func TestVoteIsNotGrantedWhenSavingFails(t *testing.T) {
 func TestRestartedNodeDoesNotVoteTwiceInOneTerm(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "term.db")
 	logStore := newFakeLogStore()
-	node := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
+	node := mustNode(NewNode(1, "", []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
 	if !node.HandleRequestVote(RequestVoteRequest{Term: 5, CandidateID: 2}).VoteGranted {
 		t.Fatal("first vote not granted")
 	}
 
-	restarted := mustNode(NewNode(1, []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
+	restarted := mustNode(NewNode(1, "", []int{2, 3}, NewMemoryTransport(), newFakeStateMachine(), logStore, NewFileTermStore(path), 0))
 
 	if restarted.currentTerm != 5 {
 		t.Fatalf("term after restart = %d, want 5", restarted.currentTerm)
@@ -198,12 +198,13 @@ func TestElectionPicksLeaderAndCommitsNoop(t *testing.T) {
 }
 
 func TestSingleNodeElectsItself(t *testing.T) {
-	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	node := mustNode(NewNode(1, "", nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 
 	timeOut(t, node)
 
-	if node.role != leader || node.commitIndex != 1 {
-		t.Fatalf("role = %d, commitIndex = %d; want leader with its no-op committed", node.role, node.commitIndex)
+	// An empty single node writes no no-op, so it stays empty and able to join another cluster.
+	if node.role != leader || node.lastIndex() != 0 {
+		t.Fatalf("role = %d, lastIndex = %d; want an empty leader", node.role, node.lastIndex())
 	}
 }
 
@@ -318,8 +319,8 @@ func TestCandidateStepsDownForLeaderOfSameTerm(t *testing.T) {
 func TestLeaderSendsHeartbeatEveryHeartbeatTicks(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	follower := mustNode(NewNode(2, "", []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 	memory.Register(leader)
 	memory.Register(follower)
 	leader.becomeLeader()
@@ -337,7 +338,7 @@ func TestLeaderSendsHeartbeatEveryHeartbeatTicks(t *testing.T) {
 }
 
 func TestRunStartsElectionFromTicks(t *testing.T) {
-	node := mustNode(NewNode(1, nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	node := mustNode(NewNode(1, "", nil, NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	stopped := make(chan struct{})
@@ -365,9 +366,9 @@ func TestCampaignElectsWithoutWaitingForTicks(t *testing.T) {
 	}
 
 	want := map[int]Status{
-		1: {ID: 1, IsLeader: false, Term: 1},
-		2: {ID: 2, IsLeader: true, Term: 1},
-		3: {ID: 3, IsLeader: false, Term: 1},
+		1: {ID: 1, IsLeader: false, Term: 1, LeaderID: 2},
+		2: {ID: 2, IsLeader: true, Term: 1, LeaderID: 2},
+		3: {ID: 3, IsLeader: false, Term: 1, LeaderID: 2},
 	}
 	for id, wantStatus := range want {
 		if got := cluster.nodes[id].Status(); got != wantStatus {

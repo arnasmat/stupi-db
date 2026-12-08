@@ -47,7 +47,14 @@ type Node struct {
 	waitingProposals map[uint64]*proposalResult
 	transferringTo   int
 
-	peerIDs      []int
+	address         string
+	initialMembers  map[int]string
+	members         map[int]string
+	configIndex     uint64
+	learners        map[int]string
+	joining         bool
+	changingMembers bool
+
 	transport    Transport
 	stateMachine StateMachine
 	logStore     LogStore
@@ -75,9 +82,12 @@ type Status struct {
 	ID       int
 	IsLeader bool
 	Term     uint64
+	LeaderID int
 }
 
-func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore, appliedIndex uint64) (*Node, error) {
+// NewNode creates a node reachable at address. peerIDs are the initial other members,
+// used until the log contains a config entry; with none the node is a cluster of itself.
+func NewNode(id int, address string, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore, appliedIndex uint64) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
 		return nil, fmt.Errorf("raft: load log: %w", err)
@@ -90,7 +100,8 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 		id:           id,
 		role:         follower,
 		log:          storedEntries,
-		peerIDs:      slices.Clone(peerIDs),
+		address:      address,
+		learners:     make(map[int]string),
 		transport:    transport,
 		stateMachine: stateMachine,
 		logStore:     logStore,
@@ -99,6 +110,13 @@ func NewNode(id int, peerIDs []int, transport Transport, stateMachine StateMachi
 		matchIndex:   make(map[int]uint64),
 
 		waitingProposals: make(map[uint64]*proposalResult),
+	}
+	node.initialMembers = map[int]string{id: address}
+	for _, peerID := range peerIDs {
+		node.initialMembers[peerID] = ""
+	}
+	if err := node.reloadMembers(); err != nil {
+		return nil, err
 	}
 	if appliedIndex > node.lastIndex() {
 		return nil, fmt.Errorf("raft: applied index %d is beyond log end %d", appliedIndex, node.lastIndex())
@@ -118,7 +136,7 @@ func (node *Node) becomeLeader() {
 	node.role = leader
 	node.leaderID = node.id
 	node.ticksSinceHeartbeat = 0
-	for _, peerID := range node.peerIDs {
+	for _, peerID := range node.peers() {
 		node.nextIndex[peerID] = node.lastIndex() + 1
 		node.matchIndex[peerID] = 0
 	}
@@ -197,17 +215,23 @@ func (node *Node) mergeEntries(entries []wal.Entry) error {
 		if node.hasEntry(entry.Index, entry.Term) {
 			continue
 		}
+		configChanged := false
 		if entry.Index <= node.lastIndex() {
 			if err := node.logStore.TruncateAfter(entry.Index - 1); err != nil {
 				return fmt.Errorf("raft: truncate log after %d: %w", entry.Index-1, err)
 			}
 			node.log = node.log[:entry.Index-1]
+			configChanged = true
 		}
 		for _, newEntry := range entries[i:] {
 			if err := node.logStore.Append(newEntry); err != nil {
 				return fmt.Errorf("raft: store entry %d: %w", newEntry.Index, err)
 			}
 			node.log = append(node.log, newEntry)
+			configChanged = configChanged || newEntry.Type == wal.EntryConfig
+		}
+		if configChanged {
+			return node.reloadMembers()
 		}
 		return nil
 	}
@@ -228,6 +252,13 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 
 	if node.role != leader || node.transferringTo != nobody {
 		return false, ErrNotLeader
+	}
+	// A single-node cluster's first entry records the configuration, so a node that later
+	// copies this log while joining knows it is not a member yet, even after a restart.
+	if node.lastIndex() == 0 && len(node.members) == 1 {
+		if _, err := node.appendConfig(node.members); err != nil {
+			return false, err
+		}
 	}
 
 	entry := wal.Entry{
@@ -275,7 +306,7 @@ func (node *Node) Heartbeat() error {
 func (node *Node) Status() Status {
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	return Status{ID: node.id, IsLeader: node.role == leader, Term: node.currentTerm}
+	return Status{ID: node.id, IsLeader: node.role == leader, Term: node.currentTerm, LeaderID: node.leaderID}
 }
 
 func (node *Node) Run(ctx context.Context, ticks <-chan time.Time) {
@@ -311,7 +342,7 @@ func (node *Node) tick() error {
 }
 
 func (node *Node) replicateAndCommit() error {
-	for _, peerID := range node.peerIDs {
+	for _, peerID := range node.replicationTargets() {
 		if node.role != leader {
 			break
 		}
@@ -356,9 +387,24 @@ func (node *Node) requestFor(peerID int) AppendEntriesRequest {
 		LeaderID:     node.id,
 		PrevLogIndex: prevIndex,
 		PrevLogTerm:  prevTerm,
-		Entries:      slices.Clone(node.log[prevIndex:]),
+		Entries:      batch(node.log[prevIndex:]),
 		LeaderCommit: node.commitIndex,
 	}
+}
+
+// maxBatchBytes keeps one AppendEntries well under gRPC's 4 MB message limit;
+// a peer far behind catches up over several requests.
+const maxBatchBytes = 1 << 20
+
+func batch(entries []wal.Entry) []wal.Entry {
+	size := 0
+	for i, entry := range entries {
+		size += len(entry.Key) + len(entry.Value)
+		if i > 0 && size > maxBatchBytes {
+			return slices.Clone(entries[:i])
+		}
+	}
+	return slices.Clone(entries)
 }
 
 func (node *Node) recordMatch(peerID int, index uint64) {
@@ -390,7 +436,7 @@ func (node *Node) commitFromMajority() {
 
 func (node *Node) isOnMajority(index uint64) bool {
 	count := 1
-	for _, peerID := range node.peerIDs {
+	for _, peerID := range node.peers() {
 		if node.matchIndex[peerID] >= index {
 			count++
 		}
@@ -399,8 +445,7 @@ func (node *Node) isOnMajority(index uint64) bool {
 }
 
 func (node *Node) isMajority(count int) bool {
-	clusterSize := len(node.peerIDs) + 1
-	return count > clusterSize/2
+	return count > len(node.members)/2
 }
 
 func (node *Node) applyCommitted() error {

@@ -29,6 +29,8 @@ func commands(configuration config.Manager) map[string]command {
 		traverseCommand(),
 		continueCommand(),
 		leaderCommand(),
+		addNodeCommand(),
+		nodesCommand(),
 		helpCommand(),
 		confSetCommand(configuration),
 		confGetCommand(configuration),
@@ -236,6 +238,46 @@ func queryLeader(storage Storage, args []string) (string, error) {
 		return "", fmt.Errorf("leader: %w", err)
 	}
 	return fmt.Sprintf("node %d is the leader", nodeID), nil
+}
+
+func addNodeCommand() command {
+	return command{name: "ADDNODE", argsCount: 1, documentation: "ADDNODE <address>", query: queryAddNode}
+}
+
+func queryAddNode(storage Storage, args []string) (string, error) {
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("addnode: this storage is not a cluster")
+	}
+	nodeID, err := manager.AddNode(args[0])
+	if err != nil {
+		return "", fmt.Errorf("addnode: %w", err)
+	}
+	return fmt.Sprintf("node %d added", nodeID), nil
+}
+
+func nodesCommand() command {
+	return command{name: "NODES", argsCount: 0, documentation: "NODES", query: queryNodes}
+}
+
+func queryNodes(storage Storage, _ []string) (string, error) {
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("nodes: this storage is not a cluster")
+	}
+	var output strings.Builder
+	for _, node := range manager.Nodes() {
+		role := "follower"
+		if node.IsLeader {
+			role = "leader"
+		}
+		fmt.Fprintf(&output, "%d %s %s", node.ID, node.Address, role)
+		if node.IsSelf {
+			output.WriteString(" (this node)")
+		}
+		output.WriteString("\n")
+	}
+	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
 func formatEntries(entries []bplustree.Entry) string {

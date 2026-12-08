@@ -33,3 +33,12 @@ type TimeoutNowRequest struct {
 	Term     uint64
 	LeaderID int
 }
+
+type JoinRequest struct {
+	Term     uint64
+	LeaderID int
+}
+
+type JoinResponse struct {
+	NodeID int
+}

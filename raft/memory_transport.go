@@ -61,6 +61,28 @@ func (t *MemoryTransport) TimeoutNow(peerID int, req TimeoutNowRequest) error {
 	return peer.HandleTimeoutNow(req)
 }
 
+func (t *MemoryTransport) Join(address string, req JoinRequest) (JoinResponse, error) {
+	t.mu.RLock()
+	var target *Node
+	for _, node := range t.nodes {
+		if node.address == address {
+			target = node
+		}
+	}
+	t.mu.RUnlock()
+	if target == nil {
+		return JoinResponse{}, fmt.Errorf("%w: no node at %q", ErrUnreachable, address)
+	}
+	peer, err := t.reachablePeer(target.id, req.LeaderID)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+	return peer.HandleJoin(req)
+}
+
+// SetPeerAddresses does nothing: registered nodes are found by id.
+func (t *MemoryTransport) SetPeerAddresses(map[int]string) {}
+
 func (t *MemoryTransport) reachablePeer(peerID, senderID int) (*Node, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

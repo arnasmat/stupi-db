@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package kv;
+
+option go_package = "github.com/arnasmat/stupi-db/server/kvpb";
+
+// KV is the client-facing API: run one query line, e.g. "PUT a 1", on a node.
+service KV {
+  rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+}
+
+message ExecuteRequest {
+  string line = 1;
+  // forwarded is set when a follower passes the command on to the leader,
+  // so it is forwarded at most once.
+  bool forwarded = 2;
+}
+
+message ExecuteResponse {
+  string output = 1;
+  // error is set when the command failed.
+  string error = 2;
+}

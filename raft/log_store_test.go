@@ -108,7 +108,7 @@ func TestNodeStartsWithTermOfLastStoredEntry(t *testing.T) {
 	store := newFakeLogStore()
 	store.entries = logWithTerms(1, 1, 4)
 
-	node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0))
+	node := mustNode(NewNode(1, "", nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0))
 
 	if node.currentTerm != 4 {
 		t.Fatalf("currentTerm = %d, want 4", node.currentTerm)
@@ -122,7 +122,7 @@ func TestNewNodeFailsWhenLogCannotBeLoaded(t *testing.T) {
 	store := newFakeLogStore()
 	store.failWith = errDiskFull
 
-	if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0); !errors.Is(err, errDiskFull) {
+	if _, err := NewNode(1, "", nil, nil, newFakeStateMachine(), store, newFakeTermStore(), 0); !errors.Is(err, errDiskFull) {
 		t.Fatalf("NewNode err = %v, want errDiskFull", err)
 	}
 }
@@ -134,7 +134,7 @@ func TestNewNodeResumesAfterAppliedIndex(t *testing.T) {
 	store.entries = logWithTerms(1, 1, 1)
 	machine := newFakeStateMachine()
 
-	node := mustNode(NewNode(1, nil, nil, machine, store, newFakeTermStore(), 2))
+	node := mustNode(NewNode(1, "", nil, nil, machine, store, newFakeTermStore(), 2))
 	if node.lastApplied != 2 || node.commitIndex != 2 {
 		t.Fatalf("lastApplied = %d, commitIndex = %d, want 2 and 2", node.lastApplied, node.commitIndex)
 	}
@@ -153,7 +153,7 @@ func TestNewNodeWithAppliedIndexAtLogEndAppliesNothing(t *testing.T) {
 	store.entries = logWithTerms(1, 1)
 	machine := newFakeStateMachine()
 
-	node := mustNode(NewNode(1, nil, nil, machine, store, newFakeTermStore(), 2))
+	node := mustNode(NewNode(1, "", nil, nil, machine, store, newFakeTermStore(), 2))
 	node.becomeLeader()
 	if err := node.Heartbeat(); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
@@ -178,7 +178,7 @@ func TestNewNodeRejectsAppliedIndexBeyondLog(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newFakeLogStore()
 			store.entries = tt.entries
-			if _, err := NewNode(1, nil, nil, newFakeStateMachine(), store, newFakeTermStore(), tt.applied); err == nil {
+			if _, err := NewNode(1, "", nil, nil, newFakeStateMachine(), store, newFakeTermStore(), tt.applied); err == nil {
 				t.Fatal("NewNode accepted an applied index beyond the end of the log")
 			}
 		})

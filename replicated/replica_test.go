@@ -32,7 +32,7 @@ func newTestReplicas(t *testing.T) []*Replica {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		replica, err := NewReplica(id, peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+		replica, err := NewReplica(id, "", peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func singleNode(t *testing.T, dir string, create bool) (*Replica, *bplustreestor
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	replica, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	replica, err := NewReplica(1, "", nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
 	if err != nil {
 		_ = store.Close()
 		_ = log.Close()
@@ -235,7 +235,7 @@ func TestNewReplicaRefusesTreeAheadOfLog(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	if _, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db"))); err == nil {
+	if _, err := NewReplica(1, "", nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db"))); err == nil {
 		t.Fatal("NewReplica started with a tree ahead of an empty WAL")
 	}
 }

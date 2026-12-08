@@ -62,7 +62,7 @@ func (store *Store) Apply(entry wal.Entry) (bool, error) {
 			return false, fmt.Errorf("bplustreestore: apply entry %d: %w", entry.Index, err)
 		}
 	case wal.EntryDelete:
-	case wal.EntryNoop:
+	case wal.EntryNoop, wal.EntryConfig:
 		store.tree.SetAppliedIndex(entry.Index)
 		return false, nil
 	default:

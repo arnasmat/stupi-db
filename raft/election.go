@@ -65,6 +65,9 @@ func (node *Node) Campaign() error {
 
 func (node *Node) startElection() error {
 	node.resetElectionTimer()
+	if !node.isMember() {
+		return nil
+	}
 	if err := node.saveTermAndVote(node.currentTerm+1, node.id); err != nil {
 		return err
 	}
@@ -77,7 +80,7 @@ func (node *Node) startElection() error {
 	req := RequestVoteRequest{Term: term, CandidateID: node.id, LastLogIndex: lastIndex, LastLogTerm: lastLogTerm}
 
 	votes := 1
-	for _, peerID := range node.peerIDs {
+	for _, peerID := range node.peers() {
 		if node.isMajority(votes) {
 			break
 		}
@@ -104,6 +107,10 @@ func (node *Node) startElection() error {
 
 func (node *Node) winElection() error {
 	node.becomeLeader()
+	// An empty single-node cluster has nothing to commit; staying empty keeps it able to join another cluster.
+	if node.lastIndex() == 0 && len(node.members) == 1 {
+		return nil
+	}
 	noop := wal.Entry{Index: node.lastIndex() + 1, Term: node.currentTerm, Type: wal.EntryNoop}
 	if err := node.logStore.Append(noop); err != nil {
 		return fmt.Errorf("raft: store no-op entry: %w", err)
