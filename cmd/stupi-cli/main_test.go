@@ -24,7 +24,7 @@ func startNode(t *testing.T) *server.Server {
 
 func waitForLeader(t *testing.T, node *server.Server) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !node.Node().Status().IsLeader {
 		if time.Now().After(deadline) {
 			t.Fatal("node did not become leader")

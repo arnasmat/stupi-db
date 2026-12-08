@@ -27,7 +27,7 @@ func startNode(t *testing.T, dir string) *Server {
 
 func waitForLeader(t *testing.T, server *Server) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !server.Node().Status().IsLeader {
 		if time.Now().After(deadline) {
 			t.Fatal("node did not become leader")
@@ -227,5 +227,28 @@ func TestRemovingTheLeaderIsRefused(t *testing.T) {
 
 	if !strings.Contains(resp.GetError(), "make another node the leader first") {
 		t.Fatalf("REMOVENODE of the leader = %+v, want a refusal", resp)
+	}
+}
+
+func TestPageSizeIsUsedOnlyWhenCreatingTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Start(Config{Dir: dir, Listen: "127.0.0.1:0", PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := first.replica.PageSize(); err != nil || got != 4096 {
+		t.Fatalf("PageSize = %d, %v, want 4096", got, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Start(Config{Dir: dir, Listen: "127.0.0.1:0", PageSize: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if got, err := reopened.replica.PageSize(); err != nil || got != 4096 {
+		t.Fatalf("PageSize after reopening = %d, %v, want the original 4096", got, err)
 	}
 }

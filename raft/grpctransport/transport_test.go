@@ -325,3 +325,16 @@ func TestPreVoteSurvivesConversion(t *testing.T) {
 		t.Fatalf("round trip = %+v, want %+v", got, req)
 	}
 }
+
+func TestAppendEntriesTimeoutGrowsWithBatchSize(t *testing.T) {
+	if got := appendEntriesTimeout(nil); got != requestTimeout {
+		t.Fatalf("heartbeat timeout = %v, want %v", got, requestTimeout)
+	}
+	entries := []wal.Entry{
+		{Key: []byte("k"), Value: bytes.Repeat([]byte("v"), minBytesPerSecond/2-1)},
+		{Key: []byte("k"), Value: bytes.Repeat([]byte("v"), minBytesPerSecond/2-1)},
+	}
+	if got, want := appendEntriesTimeout(entries), requestTimeout+time.Second; got != want {
+		t.Fatalf("timeout for a 1 MB batch = %v, want %v", got, want)
+	}
+}

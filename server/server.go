@@ -33,6 +33,7 @@ type Config struct {
 	Dir       string
 	Listen    string
 	Advertise string
+	PageSize  uint32
 }
 
 type Server struct {
@@ -72,7 +73,7 @@ func Start(cfg Config) (_ *Server, err error) {
 		return nil, err
 	}
 
-	store, err := openOrCreateStore(cfg.Dir)
+	store, err := openOrCreateStore(cfg.Dir, cfg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -137,14 +138,16 @@ func (server *Server) closeResources() error {
 	return err
 }
 
-func openOrCreateStore(dir string) (*bplustreestore.Store, error) {
+func openOrCreateStore(dir string, pageSize uint32) (*bplustreestore.Store, error) {
 	store, err := bplustreestore.Open(dir)
 	if !errors.Is(err, os.ErrNotExist) {
 		return store, err
 	}
-	pageSize, err := config.PageSize()
-	if err != nil {
-		return nil, fmt.Errorf("server: read page size: %w", err)
+	if pageSize == 0 {
+		pageSize, err = config.PageSize()
+		if err != nil {
+			return nil, fmt.Errorf("server: read page size: %w", err)
+		}
 	}
 	return bplustreestore.Create(dir, pageSize)
 }

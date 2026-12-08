@@ -15,11 +15,13 @@ import (
 
 	"github.com/arnasmat/stupi-db/raft"
 	"github.com/arnasmat/stupi-db/raft/raftpb"
+	"github.com/arnasmat/stupi-db/wal"
 )
 
 const (
-	requestTimeout = 100 * time.Millisecond
-	joinTimeout    = 2 * time.Second
+	requestTimeout    = 500 * time.Millisecond
+	minBytesPerSecond = 1 << 20
+	joinTimeout       = 2 * time.Second
 )
 
 type peer struct {
@@ -76,7 +78,7 @@ func (client *Client) AppendEntries(peerID int, req raft.AppendEntriesRequest) (
 	if err != nil {
 		return raft.AppendEntriesResponse{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), appendEntriesTimeout(req.Entries))
 	defer cancel()
 	resp, err := peer.AppendEntries(ctx, appendEntriesRequestToProto(req))
 	if err != nil {
@@ -139,6 +141,14 @@ func (client *Client) peer(peerID int) (raftpb.RaftClient, error) {
 		return nil, fmt.Errorf("%w: unknown node %d", raft.ErrUnreachable, peerID)
 	}
 	return peer.client, nil
+}
+
+func appendEntriesTimeout(entries []wal.Entry) time.Duration {
+	size := 0
+	for _, entry := range entries {
+		size += len(entry.Key) + len(entry.Value)
+	}
+	return requestTimeout + time.Duration(size)*time.Second/minBytesPerSecond
 }
 
 func dial(address string) (*grpc.ClientConn, error) {

@@ -11,9 +11,9 @@ import (
 const (
 	nobody = 0
 
-	heartbeatTicks   = 5
-	minElectionTicks = 15
-	maxElectionTicks = 30
+	heartbeatTicks   = 10
+	minElectionTicks = 100
+	maxElectionTicks = 200
 )
 
 func (node *Node) HandleRequestVote(req RequestVoteRequest) RequestVoteResponse {
