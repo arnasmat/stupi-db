@@ -13,6 +13,7 @@ type State struct {
 	Term         uint64
 	VotedFor     int
 	Members      map[int]string
+	Learners     map[int]string
 	MembersIndex uint64
 }
 
@@ -54,10 +55,12 @@ func (store *FileStateStore) Load() (State, error) {
 	if file.Version != stateFileVersion {
 		return State{}, fmt.Errorf("raft: state file %q has version %d, want %d", store.path, file.Version, stateFileVersion)
 	}
+	members, learners := membersFromList(file.Members)
 	return State{
 		Term:         file.Term,
 		VotedFor:     file.VotedFor,
-		Members:      membersFromList(file.Members),
+		Members:      members,
+		Learners:     learners,
 		MembersIndex: file.MembersIndex,
 	}, nil
 }
@@ -67,7 +70,7 @@ func (store *FileStateStore) Save(state State) error {
 		Version:      stateFileVersion,
 		Term:         state.Term,
 		VotedFor:     state.VotedFor,
-		Members:      membersToList(state.Members),
+		Members:      membersToList(state.Members, state.Learners),
 		MembersIndex: state.MembersIndex,
 	}, "", "  ")
 	if err != nil {

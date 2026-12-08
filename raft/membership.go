@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ var (
 	ErrNotEmpty               = errors.New("raft: node already has data, only an empty node can join a cluster")
 	ErrMembershipChangeActive = errors.New("raft: another membership change is still in progress")
 	ErrRemovingLeader         = errors.New("raft: cannot remove the leader, make another node the leader first")
-	ErrCannotKeepUp           = errors.New("raft: the new node cannot keep up with the writes, try again when the cluster is less busy")
 )
 
 type MembershipTransport interface {
@@ -26,12 +26,19 @@ type MembershipTransport interface {
 type member struct {
 	ID      int
 	Address string
+	Learner bool `json:",omitempty"`
 }
 
 func (node *Node) Members() map[int]string {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 	return maps.Clone(node.members)
+}
+
+func (node *Node) Learners() map[int]string {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return maps.Clone(node.learners)
 }
 
 func (node *Node) AddMember(address string) (int, error) {
@@ -48,10 +55,11 @@ func (node *Node) AddMember(address string) (int, error) {
 	if node.changingMembers || node.membershipIndex > node.commitIndex {
 		return 0, ErrMembershipChangeActive
 	}
-	for id, memberAddress := range node.members {
-		if memberAddress == address {
-			return 0, fmt.Errorf("raft: %s is already node %d of this cluster", address, id)
-		}
+	if len(node.learners) > 0 {
+		return 0, fmt.Errorf("%w: node %d is still catching up, wait until it is a member or remove it", ErrMembershipChangeActive, slices.Sorted(maps.Keys(node.learners))[0])
+	}
+	if id, known := node.idOf(address); known {
+		return 0, fmt.Errorf("raft: %s is already node %d of this cluster", address, id)
 	}
 	node.changingMembers = true
 	defer func() { node.changingMembers = false }()
@@ -68,37 +76,14 @@ func (node *Node) AddMember(address string) (int, error) {
 		return 0, ErrNotLeader
 	}
 	newID := resp.NodeID
-	if _, taken := node.members[newID]; taken || newID == nobody {
+	if _, known := node.addressOf(newID); known || newID == nobody {
 		return 0, fmt.Errorf("raft: node id %d is already used in this cluster, delete the new node's data and restart it", newID)
 	}
 
-	node.learners[newID] = address
-	node.nextIndex[newID] = node.lastIndex() + 1
-	node.matchIndex[newID] = 0
-	node.syncTransportPeers()
-	defer func() {
-		delete(node.learners, newID)
-		node.syncTransportPeers()
-	}()
-
-	if err := node.catchUp(newID, term); err != nil {
+	learners := maps.Clone(node.learners)
+	learners[newID] = address
+	if err := node.changeMembership(term, node.members, learners); err != nil {
 		return 0, err
-	}
-
-	members := maps.Clone(node.members)
-	members[newID] = address
-	index, err := node.appendMembership(members)
-	if err != nil {
-		return 0, err
-	}
-	if err := node.replicateAndCommit(); err != nil {
-		return 0, err
-	}
-	if node.role != leader || node.currentTerm != term {
-		return 0, ErrNotLeader
-	}
-	if node.commitIndex < index {
-		return 0, ErrNotConfirmedByMajority
 	}
 	return newID, nil
 }
@@ -113,8 +98,8 @@ func (node *Node) RemoveMember(id int) error {
 	if node.changingMembers || node.membershipIndex > node.commitIndex {
 		return ErrMembershipChangeActive
 	}
-	address, isMember := node.members[id]
-	if !isMember {
+	address, known := node.addressOf(id)
+	if !known {
 		return fmt.Errorf("raft: node %d is not a member of this cluster", id)
 	}
 	if id == node.id {
@@ -123,18 +108,22 @@ func (node *Node) RemoveMember(id int) error {
 	node.changingMembers = true
 	defer func() { node.changingMembers = false }()
 
-	node.learners[id] = address
+	node.leaving[id] = address
 	defer func() {
-		delete(node.learners, id)
+		delete(node.leaving, id)
 		delete(node.nextIndex, id)
 		delete(node.matchIndex, id)
 		node.syncTransportPeers()
 	}()
 
-	term := node.currentTerm
-	members := maps.Clone(node.members)
+	members, learners := maps.Clone(node.members), maps.Clone(node.learners)
 	delete(members, id)
-	index, err := node.appendMembership(members)
+	delete(learners, id)
+	return node.changeMembership(node.currentTerm, members, learners)
+}
+
+func (node *Node) changeMembership(term uint64, members, learners map[int]string) error {
+	index, err := node.appendMembership(members, learners)
 	if err != nil {
 		return err
 	}
@@ -150,31 +139,36 @@ func (node *Node) RemoveMember(id int) error {
 	return nil
 }
 
-const maxCatchUpRounds = 10
-
-func (node *Node) catchUp(peerID int, term uint64) error {
-	for range maxCatchUpRounds {
-		target := node.lastIndex()
-		for node.matchIndex[peerID] < target {
-			before := node.matchIndex[peerID]
-			node.replicateTo(peerID)
-			if node.role != leader || node.currentTerm != term {
-				return ErrNotLeader
-			}
-			if node.matchIndex[peerID] == before {
-				return fmt.Errorf("raft: node %d stopped responding while catching up", peerID)
-			}
-		}
-		missing := node.log[node.matchIndex[peerID]:]
-		if batchLength(missing) == len(missing) {
-			return nil
-		}
+func (node *Node) promoteCaughtUpLearner() error {
+	if node.role != leader || node.transferringTo != nobody || node.changingMembers || node.membershipIndex > node.commitIndex {
+		return nil
 	}
-	return ErrCannotKeepUp
+	for _, id := range slices.Sorted(maps.Keys(node.learners)) {
+		if !node.isCaughtUp(id) {
+			continue
+		}
+		members, learners := maps.Clone(node.members), maps.Clone(node.learners)
+		members[id] = learners[id]
+		delete(learners, id)
+		if _, err := node.appendMembership(members, learners); err != nil {
+			return err
+		}
+		return node.replicateAndCommit()
+	}
+	return nil
 }
 
-func (node *Node) appendMembership(members map[int]string) (uint64, error) {
-	value, err := encodeMembers(members)
+func (node *Node) isCaughtUp(id int) bool {
+	match := node.matchIndex[id]
+	if !node.responded[id] || match < node.membershipIndex {
+		return false
+	}
+	missing := node.log[match:]
+	return batchLength(missing) == len(missing)
+}
+
+func (node *Node) appendMembership(members, learners map[int]string) (uint64, error) {
+	value, err := encodeMembers(members, learners)
 	if err != nil {
 		return 0, err
 	}
@@ -190,12 +184,12 @@ func (node *Node) saveCommittedMembers(entry wal.Entry) error {
 	if entry.Index <= node.committedMembersIndex {
 		return nil
 	}
-	members, err := decodeMembers(entry.Value)
+	members, learners, err := decodeMembers(entry.Value)
 	if err != nil {
 		return fmt.Errorf("raft: membership entry %d: %w", entry.Index, err)
 	}
 	state := node.state()
-	state.Members, state.MembersIndex = members, entry.Index
+	state.Members, state.Learners, state.MembersIndex = members, learners, entry.Index
 	return node.saveState(state)
 }
 
@@ -217,13 +211,13 @@ func (node *Node) HandleJoin(req JoinRequest) (JoinResponse, error) {
 }
 
 func (node *Node) reloadMembers() error {
+	members, learners := node.committedMembers, node.committedLearners
 	switch {
-	case len(node.committedMembers) > 0:
-		node.members = node.committedMembers
+	case len(members) > 0:
 	case node.joining:
-		node.members = map[int]string{}
+		members = map[int]string{}
 	default:
-		node.members = map[int]string{node.id: node.address}
+		members = map[int]string{node.id: node.address}
 	}
 	node.membershipIndex = node.committedMembersIndex
 	for _, entry := range slices.Backward(node.log) {
@@ -233,13 +227,23 @@ func (node *Node) reloadMembers() error {
 		if entry.Type != wal.EntryMembership {
 			continue
 		}
-		members, err := decodeMembers(entry.Value)
+		var err error
+		members, learners, err = decodeMembers(entry.Value)
 		if err != nil {
 			return fmt.Errorf("raft: membership entry %d: %w", entry.Index, err)
 		}
-		node.members = members
 		node.membershipIndex = entry.Index
 		break
+	}
+	node.members, node.learners = members, learners
+	if node.learners == nil {
+		node.learners = map[int]string{}
+	}
+	for _, id := range node.replicationTargets() {
+		if _, tracked := node.nextIndex[id]; !tracked {
+			node.nextIndex[id] = node.lastIndex() + 1
+			node.matchIndex[id] = 0
+		}
 	}
 	node.syncTransportPeers()
 	return nil
@@ -252,15 +256,33 @@ func (node *Node) syncTransportPeers() {
 	}
 	addresses := make(map[int]string)
 	for _, id := range node.replicationTargets() {
-		address, isMember := node.members[id]
-		if !isMember {
-			address = node.learners[id]
-		}
-		if address != "" {
+		if address, _ := node.addressOf(id); address != "" {
 			addresses[id] = address
 		}
 	}
 	transport.SetPeerAddresses(addresses)
+}
+
+func (node *Node) addressOf(id int) (string, bool) {
+	if address, ok := node.members[id]; ok {
+		return address, true
+	}
+	if address, ok := node.learners[id]; ok {
+		return address, true
+	}
+	address, ok := node.leaving[id]
+	return address, ok
+}
+
+func (node *Node) idOf(address string) (int, bool) {
+	for _, nodes := range []map[int]string{node.members, node.learners} {
+		for id, nodeAddress := range nodes {
+			if nodeAddress == address {
+				return id, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (node *Node) isMember() bool {
@@ -280,43 +302,55 @@ func (node *Node) peers() []int {
 }
 
 func (node *Node) isReplicationTarget(id int) bool {
-	_, isMember := node.members[id]
-	_, isLearner := node.learners[id]
-	return id != node.id && (isMember || isLearner)
+	_, known := node.addressOf(id)
+	return id != node.id && known
 }
 
 func (node *Node) replicationTargets() []int {
-	targets := node.peers()
-	for id := range node.learners {
-		targets = append(targets, id)
+	var targets []int
+	for _, nodes := range []map[int]string{node.members, node.learners, node.leaving} {
+		for _, id := range slices.Sorted(maps.Keys(nodes)) {
+			if id != node.id && !slices.Contains(targets, id) {
+				targets = append(targets, id)
+			}
+		}
 	}
 	return targets
 }
 
-func encodeMembers(members map[int]string) ([]byte, error) {
-	return json.Marshal(membersToList(members))
+func encodeMembers(members, learners map[int]string) ([]byte, error) {
+	return json.Marshal(membersToList(members, learners))
 }
 
-func decodeMembers(value []byte) (map[int]string, error) {
+func decodeMembers(value []byte) (members, learners map[int]string, err error) {
 	var list []member
 	if err := json.Unmarshal(value, &list); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return membersFromList(list), nil
+	members, learners = membersFromList(list)
+	return members, learners, nil
 }
 
-func membersToList(members map[int]string) []member {
-	list := make([]member, 0, len(members))
-	for _, id := range slices.Sorted(maps.Keys(members)) {
-		list = append(list, member{ID: id, Address: members[id]})
+func membersToList(members, learners map[int]string) []member {
+	list := make([]member, 0, len(members)+len(learners))
+	for id, address := range members {
+		list = append(list, member{ID: id, Address: address})
 	}
+	for id, address := range learners {
+		list = append(list, member{ID: id, Address: address, Learner: true})
+	}
+	slices.SortFunc(list, func(a, b member) int { return cmp.Compare(a.ID, b.ID) })
 	return list
 }
 
-func membersFromList(list []member) map[int]string {
-	members := make(map[int]string, len(list))
+func membersFromList(list []member) (members, learners map[int]string) {
+	members, learners = make(map[int]string), make(map[int]string)
 	for _, m := range list {
-		members[m.ID] = m.Address
+		if m.Learner {
+			learners[m.ID] = m.Address
+		} else {
+			members[m.ID] = m.Address
+		}
 	}
-	return members
+	return members, learners
 }

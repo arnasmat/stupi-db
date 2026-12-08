@@ -17,10 +17,11 @@ type leadershipTransferer interface {
 }
 
 type NodeInfo struct {
-	ID       int
-	Address  string
-	IsLeader bool
-	IsSelf   bool
+	ID        int
+	Address   string
+	IsLeader  bool
+	IsLearner bool
+	IsSelf    bool
 }
 
 type clusterManager interface {

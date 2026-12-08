@@ -33,6 +33,21 @@ func waitForLeader(t *testing.T, node *server.Server) {
 	}
 }
 
+func waitForMember(t *testing.T, leader, node *server.Server) {
+	t.Helper()
+	id := node.Node().Status().ID
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, isMember := leader.Node().Members()[id]; isMember {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node %d was never promoted from learner to member", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func runLines(t *testing.T, address string, lines ...string) string {
 	t.Helper()
 	var out bytes.Buffer
@@ -84,11 +99,12 @@ func TestCLIBuildsAClusterAndWritesThroughAFollower(t *testing.T) {
 	first, second, third := startNode(t), startNode(t), startNode(t)
 	waitForLeader(t, first)
 
-	output := runLines(t, first.Address(),
-		"ADDNODE "+second.Address(),
-		"ADDNODE "+third.Address(),
-		"NODES",
-	)
+	output := ""
+	for _, node := range []*server.Server{second, third} {
+		output += runLines(t, first.Address(), "ADDNODE "+node.Address())
+		waitForMember(t, first, node)
+	}
+	output += runLines(t, first.Address(), "NODES")
 	if strings.Count(output, "added") != 2 || strings.Count(output, "follower") != 2 {
 		t.Fatalf("building the cluster printed:\n%s", output)
 	}

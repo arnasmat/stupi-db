@@ -254,7 +254,7 @@ func queryAddNode(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("addnode: %w", err)
 	}
-	return fmt.Sprintf("node %d added", nodeID), nil
+	return fmt.Sprintf("node %d added as a learner, it gets a vote once it has caught up (see NODES)", nodeID), nil
 }
 
 func removeNodeCommand() command {
@@ -288,8 +288,11 @@ func queryNodes(storage Storage, _ []string) (string, error) {
 	var output strings.Builder
 	for _, node := range manager.Nodes() {
 		role := "follower"
-		if node.IsLeader {
+		switch {
+		case node.IsLeader:
 			role = "leader"
+		case node.IsLearner:
+			role = "learner"
 		}
 		fmt.Fprintf(&output, "%d %s %s", node.ID, node.Address, role)
 		if node.IsSelf {

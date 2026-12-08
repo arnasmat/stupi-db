@@ -85,11 +85,8 @@ func TestAddMemberCatchesUpAnEmptyNode(t *testing.T) {
 		mustPut(t, leader, key)
 	}
 
-	id, err := leader.AddMember(address(2))
+	addMember(t, leader, 2)
 
-	if err != nil || id != 2 {
-		t.Fatalf("AddMember = (%d, %v), want (2, nil)", id, err)
-	}
 	wantMembers(t, leader, 1, 2)
 	wantMembers(t, joiner, 1, 2)
 	for _, key := range []string{"a", "b", "c"} {
@@ -104,9 +101,7 @@ func TestWritesNeedTheNewMemberAfterItJoins(t *testing.T) {
 	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
 	newSoloNode(t, transport, 2, newFakeLogStore())
 	mustLead(t, leader)
-	if _, err := leader.AddMember(address(2)); err != nil {
-		t.Fatal(err)
-	}
+	addMember(t, leader, 2)
 
 	transport.Disconnect(2)
 	_, err := leader.Propose(wal.EntryPut, []byte("a"), []byte("v"))
@@ -160,9 +155,7 @@ func TestAddMemberOnAFollowerFails(t *testing.T) {
 	follower, _ := newSoloNode(t, transport, 2, newFakeLogStore())
 	newSoloNode(t, transport, 3, newFakeLogStore())
 	mustLead(t, leader)
-	if _, err := leader.AddMember(address(2)); err != nil {
-		t.Fatal(err)
-	}
+	addMember(t, leader, 2)
 
 	if _, err := follower.AddMember(address(3)); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("AddMember on a follower = %v, want ErrNotLeader", err)
@@ -192,9 +185,7 @@ func TestMembershipSurvivesRestart(t *testing.T) {
 	joinerLog := newFakeLogStore()
 	newSoloNode(t, transport, 2, joinerLog)
 	mustLead(t, leader)
-	if _, err := leader.AddMember(address(2)); err != nil {
-		t.Fatal(err)
-	}
+	addMember(t, leader, 2)
 
 	restarted := mustNode(NewNode(2, address(2), NewMemoryTransport(), newFakeStateMachine(), joinerLog, newFakeStateStore(), 0))
 
@@ -234,9 +225,7 @@ func TestClusterGrownWithAddMemberSurvivesLosingItsLeader(t *testing.T) {
 	mustLead(t, leader)
 	mustPut(t, leader, "before")
 	for _, id := range []int{2, 3} {
-		if _, err := leader.AddMember(address(id)); err != nil {
-			t.Fatal(err)
-		}
+		addMember(t, leader, id)
 	}
 	wantMembers(t, third, 1, 2, 3)
 
@@ -265,27 +254,6 @@ func TestBatchStopsNearTheSizeLimit(t *testing.T) {
 	}
 }
 
-func TestFarBehindNodeCatchesUpAcrossSeveralBatches(t *testing.T) {
-	transport := NewMemoryTransport()
-	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
-	joiner, joinerMachine := newSoloNode(t, transport, 2, newFakeLogStore())
-	mustLead(t, leader)
-	value := make([]byte, maxBatchBytes/3)
-	for i := range 10 {
-		if _, err := leader.Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := leader.AddMember(address(2)); err != nil {
-		t.Fatal(err)
-	}
-
-	if joiner.lastIndex() != leader.lastIndex() || len(joinerMachine.keys) != 10 {
-		t.Fatalf("joiner lastIndex = %d (leader %d), keys = %d; want a full copy", joiner.lastIndex(), leader.lastIndex(), len(joinerMachine.keys))
-	}
-}
-
 func TestCommittedMembershipIsSavedInTheStateFile(t *testing.T) {
 	transport := NewMemoryTransport()
 	leaderState, joinerState := newFakeStateStore(), newFakeStateStore()
@@ -296,9 +264,7 @@ func TestCommittedMembershipIsSavedInTheStateFile(t *testing.T) {
 	mustLead(t, leader)
 	mustPut(t, leader, "a")
 
-	if _, err := leader.AddMember(address(2)); err != nil {
-		t.Fatal(err)
-	}
+	addMember(t, leader, 2)
 	if err := leader.Heartbeat(); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +280,7 @@ func TestCommittedMembershipIsSavedInTheStateFile(t *testing.T) {
 func TestUncommittedMembershipIsNotSaved(t *testing.T) {
 	state := clusterStateStore(1, 2)
 	node := mustNode(NewNode(2, address(2), NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), state, 0))
-	value, err := encodeMembers(map[int]string{1: address(1), 2: address(2), 3: address(3)})
+	value, err := encodeMembers(map[int]string{1: address(1), 2: address(2), 3: address(3)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +318,7 @@ func TestSavedMembershipIsUsedWhenTheLogNoLongerHasIt(t *testing.T) {
 
 func TestNewerMembershipInTheLogWinsOverTheSavedOne(t *testing.T) {
 	saved := &fakeStateStore{state: State{Term: 1, Members: map[int]string{1: address(1)}, MembersIndex: 1}}
-	value, err := encodeMembers(map[int]string{1: address(1), 2: address(2)})
+	value, err := encodeMembers(map[int]string{1: address(1), 2: address(2)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,36 +333,6 @@ func TestNewerMembershipInTheLogWinsOverTheSavedOne(t *testing.T) {
 	wantMembers(t, node, 1, 2)
 }
 
-type cutsOffAfterJoin struct {
-	*MemoryTransport
-}
-
-func (transport cutsOffAfterJoin) Join(address string, req JoinRequest) (JoinResponse, error) {
-	resp, err := transport.MemoryTransport.Join(address, req)
-	transport.Disconnect(resp.NodeID)
-	return resp, err
-}
-
-func TestFailedAddMemberForgetsTheLearnersAddress(t *testing.T) {
-	memory := NewMemoryTransport()
-	transport := cutsOffAfterJoin{memory}
-	leader := mustNode(NewNode(1, address(1), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
-	joiner := mustNode(NewNode(2, address(2), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
-	memory.Register(leader)
-	memory.Register(joiner)
-	mustLead(t, leader)
-	mustPut(t, leader, "a")
-
-	if _, err := leader.AddMember(address(2)); err == nil {
-		t.Fatal("AddMember succeeded although the new node stopped answering after Join")
-	}
-
-	wantMembers(t, leader, 1)
-	if _, kept := memory.peerAddresses[2]; kept {
-		t.Fatalf("transport still knows the failed learner: %v", memory.peerAddresses)
-	}
-}
-
 func growCluster(t *testing.T, transport *MemoryTransport, size int) []*Node {
 	t.Helper()
 	nodes := make([]*Node, 0, size)
@@ -406,11 +342,30 @@ func growCluster(t *testing.T, transport *MemoryTransport, size int) []*Node {
 	}
 	mustLead(t, nodes[0])
 	for id := 2; id <= size; id++ {
-		if _, err := nodes[0].AddMember(address(id)); err != nil {
+		addMember(t, nodes[0], id)
+	}
+	return nodes
+}
+
+func addMember(t *testing.T, leader *Node, id int) {
+	t.Helper()
+	if _, err := leader.AddMember(address(id)); err != nil {
+		t.Fatal(err)
+	}
+	promote(t, leader, id)
+}
+
+func promote(t *testing.T, leader *Node, id int) {
+	t.Helper()
+	for range 100 {
+		if _, isMember := leader.Members()[id]; isMember {
+			return
+		}
+		if err := leader.Heartbeat(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return nodes
+	t.Fatalf("node %d was never promoted from learner to member", id)
 }
 
 func TestRemoveMemberShrinksTheCluster(t *testing.T) {
@@ -527,9 +482,7 @@ func TestHeartbeatSkipsANodeRemovedWhileItWasSending(t *testing.T) {
 	newSoloNode(t, memory, 3, newFakeLogStore())
 	mustLead(t, leader)
 	for _, id := range []int{2, 3} {
-		if _, err := leader.AddMember(address(id)); err != nil {
-			t.Fatal(err)
-		}
+		addMember(t, leader, id)
 	}
 	transport.leader, transport.remove = leader, 3
 
@@ -564,82 +517,164 @@ func TestNodeRemovedWhileDownCannotDisruptTheCluster(t *testing.T) {
 	}
 }
 
-type writesDuringCatchUp struct {
-	*MemoryTransport
-	leader    *Node
-	joiner    int
-	values    [][]byte
-	remaining int
-	written   int
-	writing   bool
-	writeErr  error
-}
-
-func (transport *writesDuringCatchUp) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
-	if peerID == transport.joiner && transport.writing {
-		return AppendEntriesResponse{}, ErrUnreachable
-	}
-	if _, joined := transport.leader.Members()[transport.joiner]; peerID == transport.joiner && transport.remaining != 0 && !joined {
-		transport.writing = true
-		transport.remaining--
-		for _, value := range transport.values {
-			if _, err := transport.leader.Propose(wal.EntryPut, fmt.Appendf(nil, "during-%d", transport.written), value); err != nil && transport.writeErr == nil {
-				transport.writeErr = err
-			}
-			transport.written++
-		}
-		transport.writing = false
-	}
-	return transport.MemoryTransport.AppendEntries(peerID, req)
-}
-
-func newBusyLeader(t *testing.T, values [][]byte, remaining int) (*Node, *fakeStateMachine, *writesDuringCatchUp) {
-	t.Helper()
-	memory := NewMemoryTransport()
-	transport := &writesDuringCatchUp{MemoryTransport: memory, joiner: 2, values: values, remaining: remaining}
-	leader := mustNode(NewNode(1, address(1), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
-	memory.Register(leader)
-	_, joinerMachine := newSoloNode(t, memory, 2, newFakeLogStore())
+func TestAddMemberAddsALearnerAndPromotesItOnceCaughtUp(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	joiner, joinerMachine := newSoloNode(t, transport, 2, newFakeLogStore())
 	mustLead(t, leader)
-	mustPut(t, leader, "before")
-	transport.leader = leader
-	return leader, joinerMachine, transport
+	value := make([]byte, maxBatchBytes/3)
+	for i := range 10 {
+		if _, err := leader.Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	id, err := leader.AddMember(address(2))
+
+	if err != nil || id != 2 {
+		t.Fatalf("AddMember = (%d, %v), want (2, nil)", id, err)
+	}
+	wantMembers(t, leader, 1)
+	if _, isLearner := leader.Learners()[2]; !isLearner {
+		t.Fatalf("learners = %v, want node 2 catching up", leader.Learners())
+	}
+	mustPut(t, leader, "during")
+
+	promote(t, leader, 2)
+
+	wantMembers(t, joiner, 1, 2)
+	if len(leader.Learners()) != 0 || len(joiner.Learners()) != 0 {
+		t.Fatalf("learners after promotion = %v on the leader, %v on the joiner, want none", leader.Learners(), joiner.Learners())
+	}
+	if len(joinerMachine.keys) != 11 || !joinerMachine.keys["during"] {
+		t.Fatalf("joiner has %d keys, want all 11 including the one written while it was a learner", len(joinerMachine.keys))
+	}
 }
 
-func TestAddMemberCatchesUpWritesMadeDuringCatchUp(t *testing.T) {
-	values := [][]byte{[]byte("v"), []byte("v"), []byte("v")}
-	leader, joinerMachine, transport := newBusyLeader(t, values, 5)
-
+func TestLearnerDoesNotCountTowardsTheMajority(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	newSoloNode(t, transport, 2, newFakeLogStore())
+	mustLead(t, leader)
 	if _, err := leader.AddMember(address(2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := leader.Heartbeat(); err != nil {
+
+	transport.Disconnect(2)
+
+	mustPut(t, leader, "without-the-learner")
+}
+
+func TestLearnerThatStoppedAnsweringIsNotPromoted(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	learner, _ := newSoloNode(t, transport, 2, newFakeLogStore())
+	mustLead(t, leader)
+	mustPut(t, leader, "a")
+	if _, err := leader.AddMember(address(2)); err != nil {
 		t.Fatal(err)
 	}
-
-	if transport.writeErr != nil || transport.written == 0 {
-		t.Fatalf("wrote %d values during catch-up (error %v), want some", transport.written, transport.writeErr)
+	if learner.lastIndex() != leader.lastIndex() {
+		t.Fatal("the learner should have caught up during AddMember")
 	}
-	wantMembers(t, leader, 1, 2)
-	for i := range transport.written {
-		if key := fmt.Sprintf("during-%d", i); !joinerMachine.keys[key] {
-			t.Fatalf("joined node is missing %q, written while it was catching up", key)
+
+	transport.Disconnect(2)
+	for range 10 {
+		if err := leader.Heartbeat(); err != nil {
+			t.Fatal(err)
 		}
+	}
+
+	wantMembers(t, leader, 1)
+	mustPut(t, leader, "still-writable")
+}
+
+func TestNewLeaderKeepsCatchingUpTheLearner(t *testing.T) {
+	transport := NewMemoryTransport()
+	nodes := growCluster(t, transport, 3)
+	learner, learnerMachine := newSoloNode(t, transport, 4, newFakeLogStore())
+	value := make([]byte, maxBatchBytes/3)
+	for i := range 10 {
+		if _, err := nodes[0].Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := nodes[0].AddMember(address(4)); err != nil {
+		t.Fatal(err)
+	}
+	if learner.lastIndex() == nodes[0].lastIndex() {
+		t.Fatal("the learner caught up in one batch, the test needs it to be behind when the leader changes")
+	}
+
+	transport.Disconnect(1)
+	mustLead(t, nodes[1])
+	promote(t, nodes[1], 4)
+
+	wantMembers(t, learner, 1, 2, 3, 4)
+	if len(learnerMachine.keys) != 10 {
+		t.Fatalf("learner has %d keys, want all 10", len(learnerMachine.keys))
 	}
 }
 
-func TestAddMemberGivesUpOnANodeThatCannotKeepUp(t *testing.T) {
-	value := make([]byte, maxBatchBytes/64)
-	values := slices.Repeat([][]byte{value}, 64)
-	leader, _, transport := newBusyLeader(t, values, -1)
-
-	_, err := leader.AddMember(address(2))
-
-	if !errors.Is(err, ErrCannotKeepUp) {
-		t.Fatalf("AddMember = %v, want ErrCannotKeepUp instead of chasing the writes forever", err)
+func TestAddMemberIsRefusedWhileALearnerCatchesUp(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	newSoloNode(t, transport, 2, newFakeLogStore())
+	newSoloNode(t, transport, 3, newFakeLogStore())
+	mustLead(t, leader)
+	if _, err := leader.AddMember(address(2)); err != nil {
+		t.Fatal(err)
 	}
-	if transport.writeErr != nil {
-		t.Fatalf("write during catch-up: %v", transport.writeErr)
+	transport.Disconnect(2)
+
+	if _, err := leader.AddMember(address(3)); !errors.Is(err, ErrMembershipChangeActive) {
+		t.Fatalf("AddMember while node 2 is a learner = %v, want ErrMembershipChangeActive", err)
 	}
-	wantMembers(t, leader, 1)
+}
+
+func TestRemoveMemberRemovesALearner(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	newSoloNode(t, transport, 2, newFakeLogStore())
+	newSoloNode(t, transport, 3, newFakeLogStore())
+	mustLead(t, leader)
+	if _, err := leader.AddMember(address(2)); err != nil {
+		t.Fatal(err)
+	}
+	transport.Disconnect(2)
+
+	if err := leader.RemoveMember(2); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(leader.Learners()) != 0 {
+		t.Fatalf("learners = %v, want none", leader.Learners())
+	}
+	addMember(t, leader, 3)
+	wantMembers(t, leader, 1, 3)
+}
+
+func TestLearnerIsSavedInTheStateFileAndDoesNotCampaignAfterRestart(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	joinerLog, joinerState := newFakeLogStore(), newFakeStateStore()
+	joiner := mustNode(NewNode(2, address(2), transport, newFakeStateMachine(), joinerLog, joinerState, 0))
+	transport.Register(joiner)
+	mustLead(t, leader)
+	mustPut(t, leader, "a")
+	if _, err := leader.AddMember(address(2)); err != nil {
+		t.Fatal(err)
+	}
+	mustPut(t, leader, "b")
+
+	if !maps.Equal(joinerState.state.Learners, map[int]string{2: address(2)}) {
+		t.Fatalf("saved learners = %v, want node 2", joinerState.state.Learners)
+	}
+	restarted := mustNode(NewNode(2, address(2), NewMemoryTransport(), newFakeStateMachine(), joinerLog, joinerState, 0))
+	for range 2 * maxElectionTicks {
+		mustTick(t, restarted)
+	}
+	if restarted.Status().Term != joiner.Status().Term {
+		t.Fatalf("restarted learner moved to term %d; learners must not campaign", restarted.Status().Term)
+	}
 }

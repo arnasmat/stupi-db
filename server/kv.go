@@ -99,14 +99,18 @@ func (storage nodeStorage) RemoveNode(nodeID int) error {
 
 func (storage nodeStorage) Nodes() []query.NodeInfo {
 	status := storage.Node().Status()
-	members := storage.Node().Members()
-	nodes := make([]query.NodeInfo, 0, len(members))
-	for _, id := range slices.Sorted(maps.Keys(members)) {
+	all := storage.Node().Members()
+	learners := storage.Node().Learners()
+	maps.Copy(all, learners)
+	nodes := make([]query.NodeInfo, 0, len(all))
+	for _, id := range slices.Sorted(maps.Keys(all)) {
+		_, isLearner := learners[id]
 		nodes = append(nodes, query.NodeInfo{
-			ID:       id,
-			Address:  members[id],
-			IsLeader: id == status.LeaderID,
-			IsSelf:   id == status.ID,
+			ID:        id,
+			Address:   all[id],
+			IsLeader:  id == status.LeaderID,
+			IsLearner: isLearner,
+			IsSelf:    id == status.ID,
 		})
 	}
 	return nodes

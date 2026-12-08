@@ -109,10 +109,26 @@ func startTwoNodeCluster(t *testing.T) (leader, follower *Server) {
 	leader = startNode(t, t.TempDir())
 	follower = startNode(t, t.TempDir())
 	waitForLeader(t, leader)
-	if resp := execute(t, leader.Address(), "ADDNODE "+follower.Address()); resp.GetError() != "" {
-		t.Fatalf("ADDNODE failed: %s", resp.GetError())
-	}
+	addNode(t, leader, leader.Address(), follower)
 	return leader, follower
+}
+
+func addNode(t *testing.T, leader *Server, via string, node *Server) {
+	t.Helper()
+	if resp := execute(t, via, "ADDNODE "+node.Address()); resp.GetError() != "" {
+		t.Fatalf("ADDNODE %s failed: %s", node.Address(), resp.GetError())
+	}
+	id := node.Node().Status().ID
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, isMember := leader.Node().Members()[id]; isMember {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node %d was never promoted from learner to member", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestFollowerForwardsWritesToTheLeader(t *testing.T) {
@@ -138,9 +154,7 @@ func TestFollowerForwardsClusterCommandsToTheLeader(t *testing.T) {
 	leader, follower := startTwoNodeCluster(t)
 	third := startNode(t, t.TempDir())
 
-	if resp := execute(t, follower.Address(), "ADDNODE "+third.Address()); resp.GetError() != "" {
-		t.Fatalf("ADDNODE through the follower failed: %s", resp.GetError())
-	}
+	addNode(t, leader, follower.Address(), third)
 
 	if members := leader.Node().Members(); len(members) != 3 {
 		t.Fatalf("leader has %d members, want 3", len(members))
@@ -169,9 +183,7 @@ func TestNodesListsTheCluster(t *testing.T) {
 	leader := startNode(t, t.TempDir())
 	follower := startNode(t, t.TempDir())
 	waitForLeader(t, leader)
-	if resp := execute(t, leader.Address(), "ADDNODE "+follower.Address()); resp.GetError() != "" {
-		t.Fatal(resp.GetError())
-	}
+	addNode(t, leader, leader.Address(), follower)
 
 	output := execute(t, leader.Address(), "NODES").GetOutput()
 
@@ -202,9 +214,7 @@ func startNodeAt(t *testing.T, listen string) *Server {
 func TestFollowerForwardsRemoveNodeToTheLeader(t *testing.T) {
 	leader, follower := startTwoNodeCluster(t)
 	third := startNode(t, t.TempDir())
-	if resp := execute(t, leader.Address(), "ADDNODE "+third.Address()); resp.GetError() != "" {
-		t.Fatal(resp.GetError())
-	}
+	addNode(t, leader, leader.Address(), third)
 	thirdID := third.Node().Status().ID
 
 	resp := execute(t, follower.Address(), fmt.Sprintf("REMOVENODE %d", thirdID))

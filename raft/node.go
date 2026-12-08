@@ -51,10 +51,12 @@ type Node struct {
 	members         map[int]string
 	membershipIndex uint64
 	learners        map[int]string
+	leaving         map[int]string
 	joining         bool
 	changingMembers bool
 
 	committedMembers      map[int]string
+	committedLearners     map[int]string
 	committedMembersIndex uint64
 
 	transport    Transport
@@ -64,6 +66,7 @@ type Node struct {
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
+	responded  map[int]bool
 }
 
 type proposalResult struct {
@@ -101,15 +104,17 @@ func NewNode(id int, address string, transport Transport, stateMachine StateMach
 		role:         follower,
 		log:          storedEntries,
 		address:      address,
-		learners:     make(map[int]string),
+		leaving:      make(map[int]string),
 		transport:    transport,
 		stateMachine: stateMachine,
 		logStore:     logStore,
 		stateStore:   stateStore,
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
+		responded:    make(map[int]bool),
 
 		committedMembers:      stored.Members,
+		committedLearners:     stored.Learners,
 		committedMembersIndex: stored.MembersIndex,
 
 		waitingProposals: make(map[uint64]*proposalResult),
@@ -135,9 +140,9 @@ func (node *Node) becomeLeader() {
 	node.role = leader
 	node.leaderID = node.id
 	node.ticksSinceHeartbeat = 0
-	for _, peerID := range node.peers() {
-		node.nextIndex[peerID] = node.lastIndex() + 1
-		node.matchIndex[peerID] = 0
+	for _, id := range node.replicationTargets() {
+		node.nextIndex[id] = node.lastIndex() + 1
+		node.matchIndex[id] = 0
 	}
 }
 
@@ -203,6 +208,7 @@ func (node *Node) state() State {
 		Term:         node.currentTerm,
 		VotedFor:     node.votedFor,
 		Members:      node.committedMembers,
+		Learners:     node.committedLearners,
 		MembersIndex: node.committedMembersIndex,
 	}
 }
@@ -212,7 +218,7 @@ func (node *Node) saveState(state State) error {
 		return err
 	}
 	node.currentTerm, node.votedFor = state.Term, state.VotedFor
-	node.committedMembers, node.committedMembersIndex = state.Members, state.MembersIndex
+	node.committedMembers, node.committedLearners, node.committedMembersIndex = state.Members, state.Learners, state.MembersIndex
 	return nil
 }
 
@@ -271,7 +277,7 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 		return false, ErrNotLeader
 	}
 	if node.lastIndex() == 0 && len(node.members) == 1 {
-		if _, err := node.appendMembership(node.members); err != nil {
+		if _, err := node.appendMembership(node.members, node.learners); err != nil {
 			return false, err
 		}
 	}
@@ -315,7 +321,15 @@ func (node *Node) Heartbeat() error {
 	if node.role != leader {
 		return nil
 	}
-	return node.replicateAndCommit()
+	return node.heartbeat()
+}
+
+func (node *Node) heartbeat() error {
+	clear(node.responded)
+	if err := node.replicateAndCommit(); err != nil {
+		return err
+	}
+	return node.promoteCaughtUpLearner()
 }
 
 func (node *Node) Status() Status {
@@ -347,7 +361,7 @@ func (node *Node) tick() error {
 			return nil
 		}
 		node.ticksSinceHeartbeat = 0
-		return node.replicateAndCommit()
+		return node.heartbeat()
 	}
 	node.ticksSinceHeard++
 	if node.ticksSinceHeard < node.electionTimeout {
@@ -385,6 +399,7 @@ func (node *Node) replicateTo(peerID int) {
 			return
 		}
 		if resp.Success {
+			node.responded[peerID] = true
 			node.recordMatch(peerID, req.PrevLogIndex+uint64(len(req.Entries)))
 			return
 		}

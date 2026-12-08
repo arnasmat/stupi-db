@@ -90,6 +90,10 @@ func TestSetSettingPreservesOtherEntries(t *testing.T) {
 			if err := os.WriteFile(configFileName, []byte(test.before), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			before, err := os.Stat(configFileName)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := setPageSize("16384"); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +101,7 @@ func TestSetSettingPreservesOtherEntries(t *testing.T) {
 			if err != nil || string(got) != test.want {
 				t.Fatalf("config contents = (%q, %v), want %q", got, err, test.want)
 			}
-			if info, err := os.Stat(configFileName); err != nil || info.Mode().Perm() != 0o600 {
+			if info, err := os.Stat(configFileName); err != nil || info.Mode().Perm() != before.Mode().Perm() {
 				t.Fatalf("config file permissions changed: (%v, %v)", info, err)
 			}
 		})

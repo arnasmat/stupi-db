@@ -34,8 +34,8 @@ func TestAddNodeCommand(t *testing.T) {
 
 	output, err := NewEngine(storage).Execute("ADDNODE localhost:5002")
 
-	if err != nil || output != "node 7 added" {
-		t.Fatalf("Execute = (%q, %v), want node 7 added", output, err)
+	if want := "node 7 added as a learner, it gets a vote once it has caught up (see NODES)"; err != nil || output != want {
+		t.Fatalf("Execute = (%q, %v), want %q", output, err, want)
 	}
 	if storage.added != "localhost:5002" {
 		t.Fatalf("added %q, want localhost:5002", storage.added)

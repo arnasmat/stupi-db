@@ -20,12 +20,13 @@ func TestFileStateStoreRoundTrip(t *testing.T) {
 		{Term: 5, VotedFor: 2, Members: map[int]string{}},
 		{Term: 6, VotedFor: nobody, Members: map[int]string{1: "a:1"}, MembersIndex: 3},
 		{Term: 7, VotedFor: 3, Members: map[int]string{1: "a:1", 3: "c:3"}, MembersIndex: 9},
+		{Term: 8, VotedFor: 1, Members: map[int]string{1: "a:1"}, Learners: map[int]string{4: "d:4"}, MembersIndex: 12},
 	} {
 		if err := store.Save(want); err != nil {
 			t.Fatal(err)
 		}
 		got, err := NewFileStateStore(filepath.Join(directory, "raft-state.json")).Load()
-		if err != nil || got.Term != want.Term || got.VotedFor != want.VotedFor || got.MembersIndex != want.MembersIndex || !maps.Equal(got.Members, want.Members) {
+		if err != nil || got.Term != want.Term || got.VotedFor != want.VotedFor || got.MembersIndex != want.MembersIndex || !maps.Equal(got.Members, want.Members) || !maps.Equal(got.Learners, want.Learners) {
 			t.Fatalf("Load = (%+v, %v), want %+v", got, err, want)
 		}
 	}

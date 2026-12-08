@@ -80,11 +80,26 @@ func startCluster(t *testing.T, size int) []testNode {
 	nodes := startSingleNodes(t, size)
 	electLeader(t, nodes[0])
 	for _, node := range nodes[1:] {
-		if _, err := nodes[0].replica.Node().AddMember(node.address); err != nil {
-			t.Fatalf("AddMember(%s): %v", node.address, err)
-		}
+		addMember(t, nodes[0], node)
 	}
 	return nodes
+}
+
+func addMember(t *testing.T, leader, node testNode) {
+	t.Helper()
+	id, err := leader.replica.Node().AddMember(node.address)
+	if err != nil {
+		t.Fatalf("AddMember(%s): %v", node.address, err)
+	}
+	for range 100 {
+		if _, isMember := leader.replica.Node().Members()[id]; isMember {
+			return
+		}
+		if err := leader.replica.Node().Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("node %d was never promoted from learner to member", id)
 }
 
 func electLeader(t *testing.T, nodes ...testNode) testNode {
@@ -239,9 +254,7 @@ func TestSingleNodesJoinIntoOneClusterOverGRPC(t *testing.T) {
 	}
 
 	for _, node := range nodes[1:] {
-		if _, err := nodes[0].replica.Node().AddMember(node.address); err != nil {
-			t.Fatalf("AddMember(%s): %v", node.address, err)
-		}
+		addMember(t, nodes[0], node)
 	}
 	if err := nodes[0].replica.Put([]byte("after"), []byte("2")); err != nil {
 		t.Fatal(err)
