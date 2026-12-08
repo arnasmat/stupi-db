@@ -4,11 +4,14 @@ package grpctransport
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -75,7 +78,7 @@ func startSingleNodes(t *testing.T, count int) []testNode {
 func startCluster(t *testing.T, size int) []testNode {
 	t.Helper()
 	nodes := startSingleNodes(t, size)
-	mustCampaign(t, nodes[0])
+	electLeader(t, nodes[0])
 	for _, node := range nodes[1:] {
 		if _, err := nodes[0].replica.Node().AddMember(node.address); err != nil {
 			t.Fatalf("AddMember(%s): %v", node.address, err)
@@ -84,14 +87,45 @@ func startCluster(t *testing.T, size int) []testNode {
 	return nodes
 }
 
-func mustCampaign(t *testing.T, node testNode) {
+func electLeader(t *testing.T, nodes ...testNode) testNode {
 	t.Helper()
-	if err := node.replica.Node().Campaign(); err != nil {
+	raftNodes := make([]*raft.Node, 0, len(nodes))
+	for _, node := range nodes {
+		raftNodes = append(raftNodes, node.replica.Node())
+	}
+	leader, err := tickUntilLeader(raftNodes...)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !node.replica.Node().Status().IsLeader {
-		t.Fatal("node did not win its election")
+	for _, node := range nodes {
+		if node.replica.Node() == leader {
+			return node
+		}
 	}
+	panic("unreachable")
+}
+
+func tickUntilLeader(nodes ...*raft.Node) (*raft.Node, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	defer func() {
+		cancel()
+		running.Wait()
+	}()
+	ticks := make([]chan time.Time, len(nodes))
+	for i, node := range nodes {
+		ticks[i] = make(chan time.Time)
+		running.Go(func() { node.Run(ctx, ticks[i]) })
+	}
+	for range 1000 {
+		for i, node := range nodes {
+			if node.Status().IsLeader {
+				return node, nil
+			}
+			ticks[i] <- time.Time{}
+		}
+	}
+	return nil, errors.New("no node became leader")
 }
 
 func wantValue(t *testing.T, node testNode, key, want string) {
@@ -168,16 +202,18 @@ func TestNewLeaderTakesOverWhenTheOldOneStops(t *testing.T) {
 	}
 
 	nodes[0].server.Stop()
-	mustCampaign(t, nodes[1])
+	newLeader := electLeader(t, nodes[1], nodes[2])
 
-	if err := nodes[1].replica.Put([]byte("b"), []byte("2")); err != nil {
+	if err := newLeader.replica.Put([]byte("b"), []byte("2")); err != nil {
 		t.Fatalf("write on the new leader: %v", err)
 	}
-	if err := nodes[1].replica.Node().Heartbeat(); err != nil {
+	if err := newLeader.replica.Node().Heartbeat(); err != nil {
 		t.Fatal(err)
 	}
-	wantValue(t, nodes[2], "a", "1")
-	wantValue(t, nodes[2], "b", "2")
+	for _, node := range nodes[1:] {
+		wantValue(t, node, "a", "1")
+		wantValue(t, node, "b", "2")
+	}
 }
 
 func TestLeadershipTransferOverGRPC(t *testing.T) {
@@ -197,7 +233,7 @@ func TestLeadershipTransferOverGRPC(t *testing.T) {
 
 func TestSingleNodesJoinIntoOneClusterOverGRPC(t *testing.T) {
 	nodes := startSingleNodes(t, 3)
-	mustCampaign(t, nodes[0])
+	electLeader(t, nodes[0])
 	if err := nodes[0].replica.Put([]byte("before"), []byte("1")); err != nil {
 		t.Fatal(err)
 	}
@@ -227,17 +263,17 @@ func TestJoinedNodesElectANewLeaderOverGRPC(t *testing.T) {
 	nodes := startCluster(t, 3)
 
 	nodes[0].server.Stop()
-	mustCampaign(t, nodes[1])
+	newLeader := electLeader(t, nodes[1], nodes[2])
 
-	if err := nodes[1].replica.Put([]byte("a"), []byte("1")); err != nil {
+	if err := newLeader.replica.Put([]byte("a"), []byte("1")); err != nil {
 		t.Fatalf("write after losing the first leader: %v", err)
 	}
 }
 
 func TestJoinRefusesANodeWithDataOverGRPC(t *testing.T) {
 	nodes := startSingleNodes(t, 2)
-	mustCampaign(t, nodes[0])
-	mustCampaign(t, nodes[1])
+	electLeader(t, nodes[0])
+	electLeader(t, nodes[1])
 	if err := nodes[1].replica.Put([]byte("own"), []byte("data")); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +287,7 @@ func TestJoinRefusesANodeWithDataOverGRPC(t *testing.T) {
 
 func TestJoinUnreachableAddressOverGRPC(t *testing.T) {
 	nodes := startSingleNodes(t, 1)
-	mustCampaign(t, nodes[0])
+	electLeader(t, nodes[0])
 	closed := listen(t)
 	address := closed.Addr().String()
 	_ = closed.Close()
@@ -279,5 +315,13 @@ func TestSetPeerAddressesDropsPeersNoLongerListed(t *testing.T) {
 	}
 	if len(client.peers) != 0 {
 		t.Fatalf("client still holds %d connections", len(client.peers))
+	}
+}
+
+func TestPreVoteSurvivesConversion(t *testing.T) {
+	req := raft.RequestVoteRequest{Term: 4, CandidateID: 2, LastLogIndex: 9, LastLogTerm: 3, PreVote: true}
+
+	if got := requestVoteRequestFromProto(requestVoteRequestToProto(req)); got != req {
+		t.Fatalf("round trip = %+v, want %+v", got, req)
 	}
 }

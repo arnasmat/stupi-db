@@ -33,7 +33,7 @@ func mustPut(t *testing.T, node *Node, key string) {
 
 func mustLead(t *testing.T, node *Node) {
 	t.Helper()
-	if err := node.Campaign(); err != nil {
+	if err := campaign(node); err != nil {
 		t.Fatal(err)
 	}
 	if !node.Status().IsLeader {
@@ -541,4 +541,25 @@ func TestHeartbeatSkipsANodeRemovedWhileItWasSending(t *testing.T) {
 		t.Fatalf("RemoveMember during the heartbeat: %v", transport.removeErr)
 	}
 	wantMembers(t, leader, 1, 2)
+}
+
+func TestNodeRemovedWhileDownCannotDisruptTheCluster(t *testing.T) {
+	transport := NewMemoryTransport()
+	nodes := growCluster(t, transport, 3)
+	leader, removed := nodes[0], nodes[2]
+	transport.Disconnect(3)
+	if err := leader.RemoveMember(3); err != nil {
+		t.Fatal(err)
+	}
+	transport.Reconnect(3)
+	term := leader.Status().Term
+
+	for range 5 * maxElectionTicks {
+		mustTick(t, leader)
+		mustTick(t, removed)
+	}
+
+	if !leader.Status().IsLeader || leader.Status().Term != term {
+		t.Fatalf("leader = %v in term %d, want still leader in term %d", leader.Status().IsLeader, leader.Status().Term, term)
+	}
 }

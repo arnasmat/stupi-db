@@ -20,6 +20,9 @@ func (node *Node) HandleRequestVote(req RequestVoteRequest) RequestVoteResponse 
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
+	if req.PreVote {
+		return node.voteReply(node.wouldVoteFor(req))
+	}
 	node.adoptNewerTerm(req.Term)
 	if req.Term != node.currentTerm || !node.canVoteFor(req) {
 		return node.voteReply(false)
@@ -42,6 +45,17 @@ func (node *Node) canVoteFor(req RequestVoteRequest) bool {
 	return node.isLogUpToDate(req.LastLogIndex, req.LastLogTerm)
 }
 
+func (node *Node) wouldVoteFor(req RequestVoteRequest) bool {
+	if req.Term <= node.currentTerm || node.role == leader || node.hasRecentLeader() {
+		return false
+	}
+	return node.isLogUpToDate(req.LastLogIndex, req.LastLogTerm)
+}
+
+func (node *Node) hasRecentLeader() bool {
+	return node.leaderID != nobody && node.ticksSinceHeard < minElectionTicks
+}
+
 func (node *Node) isLogUpToDate(lastIndex, lastTerm uint64) bool {
 	ownLastTerm, _ := node.termAt(node.lastIndex())
 	if lastTerm != ownLastTerm {
@@ -54,10 +68,38 @@ func (node *Node) voteReply(granted bool) RequestVoteResponse {
 	return RequestVoteResponse{Term: node.currentTerm, VoteGranted: granted}
 }
 
-func (node *Node) Campaign() error {
-	node.mu.Lock()
-	defer node.mu.Unlock()
-	if node.role == leader {
+func (node *Node) startPreVote() error {
+	node.resetElectionTimer()
+	if !node.isMember() {
+		return nil
+	}
+	node.leaderID = nobody
+
+	term := node.currentTerm
+	lastLogTerm, _ := node.termAt(node.lastIndex())
+	req := RequestVoteRequest{Term: term + 1, CandidateID: node.id, LastLogIndex: node.lastIndex(), LastLogTerm: lastLogTerm, PreVote: true}
+
+	votes := 1
+	for _, peerID := range node.peers() {
+		if node.isMajority(votes) {
+			break
+		}
+
+		node.mu.Unlock()
+		resp, err := node.transport.RequestVote(peerID, req)
+		node.mu.Lock()
+
+		if err == nil {
+			node.adoptNewerTerm(resp.Term)
+		}
+		if node.currentTerm != term || node.leaderID != nobody {
+			return nil
+		}
+		if err == nil && resp.VoteGranted {
+			votes++
+		}
+	}
+	if !node.isMajority(votes) {
 		return nil
 	}
 	return node.startElection()

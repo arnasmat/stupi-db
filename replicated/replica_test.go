@@ -4,10 +4,13 @@ package replicated
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/bplustreestore"
@@ -56,10 +59,33 @@ func newTestReplicas(t *testing.T) []*Replica {
 		transport[id] = replica.Node()
 		replicas = append(replicas, replica)
 	}
-	if err := replicas[0].Node().Campaign(); err != nil {
+	if _, err := tickUntilLeader(replicas[0].Node()); err != nil {
 		t.Fatal(err)
 	}
 	return replicas
+}
+
+func tickUntilLeader(nodes ...*raft.Node) (*raft.Node, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	defer func() {
+		cancel()
+		running.Wait()
+	}()
+	ticks := make([]chan time.Time, len(nodes))
+	for i, node := range nodes {
+		ticks[i] = make(chan time.Time)
+		running.Go(func() { node.Run(ctx, ticks[i]) })
+	}
+	for range 1000 {
+		for i, node := range nodes {
+			if node.Status().IsLeader {
+				return node, nil
+			}
+			ticks[i] <- time.Time{}
+		}
+	}
+	return nil, errors.New("no node became leader")
 }
 
 func wantValue(t *testing.T, replica *Replica, key, want string) {
@@ -183,7 +209,7 @@ func singleNode(t *testing.T, dir string, create bool) (*Replica, *bplustreestor
 		_ = log.Close()
 		t.Fatal(err)
 	}
-	if err := replica.Node().Campaign(); err != nil {
+	if _, err := tickUntilLeader(replica.Node()); err != nil {
 		_ = store.Close()
 		_ = log.Close()
 		t.Fatal(err)

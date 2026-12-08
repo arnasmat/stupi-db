@@ -12,7 +12,7 @@ import (
 
 func mustCampaign(t *testing.T, node *Node) {
 	t.Helper()
-	if err := node.Campaign(); err != nil {
+	if err := campaign(node); err != nil {
 		t.Fatal(err)
 	}
 	if !node.Status().IsLeader {

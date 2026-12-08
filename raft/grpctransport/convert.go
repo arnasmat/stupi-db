@@ -49,6 +49,7 @@ func requestVoteRequestToProto(req raft.RequestVoteRequest) *raftpb.RequestVoteR
 		CandidateId:  int64(req.CandidateID),
 		LastLogIndex: req.LastLogIndex,
 		LastLogTerm:  req.LastLogTerm,
+		PreVote:      req.PreVote,
 	}
 }
 
@@ -58,6 +59,7 @@ func requestVoteRequestFromProto(req *raftpb.RequestVoteRequest) raft.RequestVot
 		CandidateID:  int(req.GetCandidateId()),
 		LastLogIndex: req.GetLastLogIndex(),
 		LastLogTerm:  req.GetLastLogTerm(),
+		PreVote:      req.GetPreVote(),
 	}
 }
 

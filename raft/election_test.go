@@ -13,6 +13,15 @@ import (
 	"github.com/arnasmat/stupi-db/wal"
 )
 
+func campaign(node *Node) error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.role == leader {
+		return nil
+	}
+	return node.startElection()
+}
+
 func timeOut(t *testing.T, node *Node) {
 	t.Helper()
 	startTerm := node.currentTerm
@@ -218,7 +227,9 @@ func TestCandidateWithOutdatedLogLoses(t *testing.T) {
 	mustPropose(t, cluster.nodes[1], "b")
 	cluster.transport.Reconnect(3)
 
-	timeOut(t, cluster.nodes[3])
+	if err := campaign(cluster.nodes[3]); err != nil {
+		t.Fatal(err)
+	}
 
 	if cluster.nodes[3].role == leader {
 		t.Fatal("node 3 won an election with an outdated log")
@@ -240,8 +251,11 @@ func TestElectionWithoutMajorityRetriesInNewTerm(t *testing.T) {
 	cluster.transport.Disconnect(2)
 	cluster.transport.Disconnect(3)
 
-	timeOut(t, node)
-	timeOut(t, node)
+	for range 2 {
+		if err := campaign(node); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if node.role != candidate || node.currentTerm != 2 {
 		t.Fatalf("role = %d, term = %d; want candidate in term 2", node.role, node.currentTerm)
@@ -249,7 +263,9 @@ func TestElectionWithoutMajorityRetriesInNewTerm(t *testing.T) {
 
 	cluster.transport.Reconnect(2)
 	cluster.transport.Reconnect(3)
-	timeOut(t, node)
+	if err := campaign(node); err != nil {
+		t.Fatal(err)
+	}
 
 	if node.role != leader || node.currentTerm != 3 {
 		t.Fatalf("role = %d, term = %d; want leader in term 3", node.role, node.currentTerm)
@@ -286,7 +302,9 @@ func TestOldLeaderStepsDownAndDropsItsUncommittedEntry(t *testing.T) {
 	}
 
 	newLeader := cluster.nodes[2]
-	timeOut(t, newLeader)
+	if err := campaign(newLeader); err != nil {
+		t.Fatal(err)
+	}
 	if newLeader.role != leader {
 		t.Fatalf("node 2 role = %d, want leader", newLeader.role)
 	}
@@ -309,7 +327,9 @@ func TestCandidateStepsDownForLeaderOfSameTerm(t *testing.T) {
 	node := cluster.nodes[1]
 	cluster.transport.Disconnect(2)
 	cluster.transport.Disconnect(3)
-	timeOut(t, node)
+	if err := campaign(node); err != nil {
+		t.Fatal(err)
+	}
 
 	resp := node.HandleAppendEntries(AppendEntriesRequest{Term: node.currentTerm, LeaderID: 2})
 
@@ -360,10 +380,10 @@ func TestRunStartsElectionFromTicks(t *testing.T) {
 	}
 }
 
-func TestCampaignElectsWithoutWaitingForTicks(t *testing.T) {
+func TestElectionWinnerIsKnownToEveryNode(t *testing.T) {
 	cluster := newTestCluster(3)
 
-	if err := cluster.nodes[2].Campaign(); err != nil {
+	if err := campaign(cluster.nodes[2]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -379,17 +399,93 @@ func TestCampaignElectsWithoutWaitingForTicks(t *testing.T) {
 	}
 }
 
-func TestCampaignOnLeaderKeepsItsTerm(t *testing.T) {
+func tickPastTimeout(t *testing.T, node *Node) {
+	t.Helper()
+	for range 2 * maxElectionTicks {
+		mustTick(t, node)
+	}
+}
+
+func TestIsolatedNodeDoesNotRaiseItsTerm(t *testing.T) {
 	cluster := newTestCluster(3)
-	if err := cluster.nodes[1].Campaign(); err != nil {
-		t.Fatal(err)
+	node := cluster.nodes[1]
+	cluster.transport.Disconnect(2)
+	cluster.transport.Disconnect(3)
+
+	tickPastTimeout(t, node)
+
+	if node.role != follower || node.currentTerm != 0 {
+		t.Fatalf("role = %d, term = %d; an isolated node must not raise its term", node.role, node.currentTerm)
 	}
 
-	if err := cluster.nodes[1].Campaign(); err != nil {
+	cluster.transport.Reconnect(2)
+	cluster.transport.Reconnect(3)
+	timeOut(t, node)
+
+	if node.role != leader || node.currentTerm != 1 {
+		t.Fatalf("role = %d, term = %d; want leader in term 1 once it can reach a majority", node.role, node.currentTerm)
+	}
+}
+
+func TestPreVoteIsRefusedWhileTheLeaderIsAlive(t *testing.T) {
+	cluster := newTestCluster(3)
+	timeOut(t, cluster.nodes[1])
+	mustHeartbeat(t, cluster.nodes[1])
+
+	tickPastTimeout(t, cluster.nodes[3])
+
+	for id := 1; id <= 3; id++ {
+		if term := cluster.nodes[id].currentTerm; term != 1 {
+			t.Fatalf("node %d term = %d, want 1: a node that stopped hearing the leader disrupted the cluster", id, term)
+		}
+	}
+	if cluster.nodes[1].role != leader {
+		t.Fatal("node 1 lost leadership")
+	}
+}
+
+func TestPreVoteDoesNotChangeTheVoter(t *testing.T) {
+	node := mustNode(NewNode(1, "", NewMemoryTransport(), newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
+
+	resp := node.HandleRequestVote(RequestVoteRequest{Term: 5, CandidateID: 2, PreVote: true})
+
+	if !resp.VoteGranted {
+		t.Fatal("pre-vote refused by a node with no leader and an equally empty log")
+	}
+	if node.currentTerm != 0 || node.votedFor != nobody {
+		t.Fatalf("term = %d, vote = %d after a pre-vote; want both unchanged", node.currentTerm, node.votedFor)
+	}
+}
+
+func TestPreVoteIsRefusedForAnOutdatedLog(t *testing.T) {
+	store := newFakeLogStore()
+	store.entries = logWithTerms(1, 1)
+	node := mustNode(NewNode(1, "", NewMemoryTransport(), newFakeStateMachine(), store, clusterStateStore(1, 2, 3), 0))
+
+	resp := node.HandleRequestVote(RequestVoteRequest{Term: 2, CandidateID: 2, LastLogIndex: 1, LastLogTerm: 1, PreVote: true})
+
+	if resp.VoteGranted {
+		t.Fatal("pre-vote granted to a candidate missing entries")
+	}
+}
+
+func TestCandidateRetriesAfterASplitVote(t *testing.T) {
+	cluster := newTestCluster(3)
+	node := cluster.nodes[1]
+	cluster.transport.Disconnect(2)
+	cluster.transport.Disconnect(3)
+	if err := campaign(node); err != nil {
 		t.Fatal(err)
 	}
+	if node.role != candidate {
+		t.Fatalf("role = %d, want candidate after an election nobody answered", node.role)
+	}
+	cluster.transport.Reconnect(2)
+	cluster.transport.Reconnect(3)
 
-	if status := cluster.nodes[1].Status(); !status.IsLeader || status.Term != 1 {
-		t.Fatalf("status = %+v, want leader still in term 1", status)
+	timeOut(t, node)
+
+	if node.role != leader {
+		t.Fatalf("role = %d, term = %d; a candidate must keep trying after its election failed", node.role, node.currentTerm)
 	}
 }

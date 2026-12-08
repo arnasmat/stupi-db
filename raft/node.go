@@ -353,7 +353,7 @@ func (node *Node) tick() error {
 	if node.ticksSinceHeard < node.electionTimeout {
 		return nil
 	}
-	return node.startElection()
+	return node.startPreVote()
 }
 
 func (node *Node) replicateAndCommit() error {
