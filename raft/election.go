@@ -107,7 +107,6 @@ func (node *Node) startElection() error {
 
 func (node *Node) winElection() error {
 	node.becomeLeader()
-	// An empty single-node cluster has nothing to commit; staying empty keeps it able to join another cluster.
 	if node.lastIndex() == 0 && len(node.members) == 1 {
 		return nil
 	}

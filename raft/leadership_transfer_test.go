@@ -122,11 +122,11 @@ func (transport *proposesDuringTransferTransport) TimeoutNow(peerID int, req Tim
 func TestLeaderRefusesWritesDuringTransfer(t *testing.T) {
 	memory := NewMemoryTransport()
 	proposing := &proposesDuringTransferTransport{inner: memory}
-	leader := mustNode(NewNode(1, "", []int{2, 3}, proposing, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", proposing, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
 	proposing.leader = leader
 	memory.Register(leader)
-	for id, peers := range map[int][]int{2: {1, 3}, 3: {1, 2}} {
-		memory.Register(mustNode(NewNode(id, "", peers, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0)))
+	for _, id := range []int{2, 3} {
+		memory.Register(mustNode(NewNode(id, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
 	}
 	mustCampaign(t, leader)
 
@@ -171,10 +171,10 @@ func (transport *ignoresTimeoutNowTransport) TimeoutNow(int, TimeoutNowRequest) 
 
 func TestTransferFailsWhenTheTargetDoesNotTakeOver(t *testing.T) {
 	memory := NewMemoryTransport()
-	leader := mustNode(NewNode(1, "", []int{2, 3}, &ignoresTimeoutNowTransport{inner: memory}, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", &ignoresTimeoutNowTransport{inner: memory}, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
 	memory.Register(leader)
-	for id, peers := range map[int][]int{2: {1, 3}, 3: {1, 2}} {
-		memory.Register(mustNode(NewNode(id, "", peers, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0)))
+	for _, id := range []int{2, 3} {
+		memory.Register(mustNode(NewNode(id, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
 	}
 	mustCampaign(t, leader)
 

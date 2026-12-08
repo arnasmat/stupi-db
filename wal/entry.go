@@ -28,15 +28,15 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 type EntryType uint8
 
 const (
-	EntryPut    EntryType = 1
-	EntryDelete EntryType = 2
-	EntryNoop   EntryType = 3
-	EntryConfig EntryType = 4
+	EntryPut        EntryType = 1
+	EntryDelete     EntryType = 2
+	EntryNoop       EntryType = 3
+	EntryMembership EntryType = 4
 )
 
 func (t EntryType) valid() bool {
 	switch t {
-	case EntryPut, EntryDelete, EntryNoop, EntryConfig:
+	case EntryPut, EntryDelete, EntryNoop, EntryMembership:
 		return true
 	}
 	return false

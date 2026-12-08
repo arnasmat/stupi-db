@@ -25,5 +25,6 @@ type NodeInfo struct {
 
 type clusterManager interface {
 	AddNode(address string) (nodeID int, err error)
+	RemoveNode(nodeID int) error
 	Nodes() []NodeInfo
 }

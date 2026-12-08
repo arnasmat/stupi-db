@@ -1,5 +1,3 @@
-// Package server runs one database node: its storage, its Raft node, and the gRPC
-// services other nodes (Raft) and clients (KV) talk to.
 package server
 
 import (
@@ -26,18 +24,14 @@ import (
 )
 
 const (
-	tickInterval = 10 * time.Millisecond
-	logFileName  = "wal.db"
-	termFileName = "term.db"
+	tickInterval  = 10 * time.Millisecond
+	logFileName   = "wal.db"
+	stateFileName = "raft-state.json"
 )
 
 type Config struct {
-	// Dir holds the node's data; it is created on first start.
-	Dir string
-	// Listen is the address to accept connections on, e.g. localhost:5001 or 0.0.0.0:5001.
-	Listen string
-	// Advertise is the address other nodes and clients use to reach this node.
-	// Empty means the address the node listens on.
+	Dir       string
+	Listen    string
 	Advertise string
 }
 
@@ -49,12 +43,9 @@ type Server struct {
 	stopTicking context.CancelFunc
 	ticking     sync.WaitGroup
 
-	// closers release resources in reverse order of opening.
 	closers []func() error
 }
 
-// Start opens (or creates) the node's data in cfg.Dir and starts serving.
-// A node with no history is a single-node cluster until another cluster adds it.
 func Start(cfg Config) (_ *Server, err error) {
 	server := &Server{}
 	defer func() {
@@ -94,8 +85,8 @@ func Start(cfg Config) (_ *Server, err error) {
 	transport := grpctransport.NewClient()
 	server.closers = append(server.closers, transport.Close)
 
-	terms := raft.NewFileTermStore(filepath.Join(cfg.Dir, termFileName))
-	server.replica, err = replicated.NewReplica(id, server.address, nil, transport, store, log, terms)
+	state := raft.NewFileStateStore(filepath.Join(cfg.Dir, stateFileName))
+	server.replica, err = replicated.NewReplica(id, server.address, transport, store, log, state)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +113,6 @@ func Start(cfg Config) (_ *Server, err error) {
 	return server, nil
 }
 
-// Address is where other nodes and clients reach this node.
 func (server *Server) Address() string {
 	return server.address
 }
@@ -131,7 +121,6 @@ func (server *Server) Node() *raft.Node {
 	return server.replica.Node()
 }
 
-// Close stops serving, waits for in-flight requests, and closes the node's files.
 func (server *Server) Close() error {
 	server.grpcServer.GracefulStop()
 	server.stopTicking()
@@ -160,8 +149,6 @@ func openOrCreateStore(dir string) (*bplustreestore.Store, error) {
 	return bplustreestore.Create(dir, pageSize)
 }
 
-// advertisedAddress is cfg.Advertise, or the host from cfg.Listen as written (so "localhost"
-// stays "localhost") with the port actually bound (which differs when listening on port 0).
 func advertisedAddress(cfg Config, listening net.Addr) (string, error) {
 	if cfg.Advertise != "" {
 		return cfg.Advertise, nil
@@ -180,7 +167,6 @@ func advertisedAddress(cfg Config, listening net.Addr) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
-// ignoreClosed lets the listener be closed both by the gRPC server and on cleanup.
 func ignoreClosed(closeListener func() error) func() error {
 	return func() error {
 		if err := closeListener(); err != nil && !errors.Is(err, net.ErrClosed) {

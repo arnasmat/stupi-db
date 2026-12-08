@@ -18,7 +18,6 @@ const (
 	commandTimeout = time.Minute
 )
 
-// client sends query lines to one node. The node forwards what only the leader can run.
 type client struct {
 	address    string
 	connection *grpc.ClientConn

@@ -13,9 +13,9 @@ import (
 var (
 	ErrNotEmpty               = errors.New("raft: node already has data, only an empty node can join a cluster")
 	ErrMembershipChangeActive = errors.New("raft: another membership change is still in progress")
+	ErrRemovingLeader         = errors.New("raft: cannot remove the leader, make another node the leader first")
 )
 
-// MembershipTransport is a Transport that can also reach nodes that are not members yet.
 type MembershipTransport interface {
 	Transport
 	Join(address string, req JoinRequest) (JoinResponse, error)
@@ -27,15 +27,12 @@ type member struct {
 	Address string
 }
 
-// Members returns the current cluster configuration: node id -> address.
 func (node *Node) Members() map[int]string {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 	return maps.Clone(node.members)
 }
 
-// AddMember adds the empty node listening on address to the cluster and returns its id.
-// The node is caught up first and becomes a voting member once the new configuration commits.
 func (node *Node) AddMember(address string) (int, error) {
 	node.mu.Lock()
 	defer node.mu.Unlock()
@@ -47,7 +44,7 @@ func (node *Node) AddMember(address string) (int, error) {
 	if node.role != leader || node.transferringTo != nobody {
 		return 0, ErrNotLeader
 	}
-	if node.changingMembers || node.configIndex > node.commitIndex {
+	if node.changingMembers || node.membershipIndex > node.commitIndex {
 		return 0, ErrMembershipChangeActive
 	}
 	for id, memberAddress := range node.members {
@@ -89,7 +86,7 @@ func (node *Node) AddMember(address string) (int, error) {
 
 	members := maps.Clone(node.members)
 	members[newID] = address
-	index, err := node.appendConfig(members)
+	index, err := node.appendMembership(members)
 	if err != nil {
 		return 0, err
 	}
@@ -103,6 +100,53 @@ func (node *Node) AddMember(address string) (int, error) {
 		return 0, ErrNotConfirmedByMajority
 	}
 	return newID, nil
+}
+
+func (node *Node) RemoveMember(id int) error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if node.role != leader || node.transferringTo != nobody {
+		return ErrNotLeader
+	}
+	if node.changingMembers || node.membershipIndex > node.commitIndex {
+		return ErrMembershipChangeActive
+	}
+	address, isMember := node.members[id]
+	if !isMember {
+		return fmt.Errorf("raft: node %d is not a member of this cluster", id)
+	}
+	if id == node.id {
+		return ErrRemovingLeader
+	}
+	node.changingMembers = true
+	defer func() { node.changingMembers = false }()
+
+	node.learners[id] = address
+	defer func() {
+		delete(node.learners, id)
+		delete(node.nextIndex, id)
+		delete(node.matchIndex, id)
+		node.syncTransportPeers()
+	}()
+
+	term := node.currentTerm
+	members := maps.Clone(node.members)
+	delete(members, id)
+	index, err := node.appendMembership(members)
+	if err != nil {
+		return err
+	}
+	if err := node.replicateAndCommit(); err != nil {
+		return err
+	}
+	if node.role != leader || node.currentTerm != term {
+		return ErrNotLeader
+	}
+	if node.commitIndex < index {
+		return ErrNotConfirmedByMajority
+	}
+	return nil
 }
 
 func (node *Node) catchUp(peerID int, term uint64) error {
@@ -119,20 +163,32 @@ func (node *Node) catchUp(peerID int, term uint64) error {
 	return nil
 }
 
-func (node *Node) appendConfig(members map[int]string) (uint64, error) {
+func (node *Node) appendMembership(members map[int]string) (uint64, error) {
 	value, err := encodeMembers(members)
 	if err != nil {
 		return 0, err
 	}
-	entry := wal.Entry{Index: node.lastIndex() + 1, Term: node.currentTerm, Type: wal.EntryConfig, Value: value}
+	entry := wal.Entry{Index: node.lastIndex() + 1, Term: node.currentTerm, Type: wal.EntryMembership, Value: value}
 	if err := node.logStore.Append(entry); err != nil {
-		return 0, fmt.Errorf("raft: store config entry %d: %w", entry.Index, err)
+		return 0, fmt.Errorf("raft: store membership entry %d: %w", entry.Index, err)
 	}
 	node.log = append(node.log, entry)
 	return entry.Index, node.reloadMembers()
 }
 
-// HandleJoin prepares an empty node to be added to the cluster of the leader sending req.
+func (node *Node) saveCommittedMembers(entry wal.Entry) error {
+	if entry.Index <= node.committedMembersIndex {
+		return nil
+	}
+	members, err := decodeMembers(entry.Value)
+	if err != nil {
+		return fmt.Errorf("raft: membership entry %d: %w", entry.Index, err)
+	}
+	state := node.state()
+	state.Members, state.MembersIndex = members, entry.Index
+	return node.saveState(state)
+}
+
 func (node *Node) HandleJoin(req JoinRequest) (JoinResponse, error) {
 	node.mu.Lock()
 	defer node.mu.Unlock()
@@ -140,12 +196,9 @@ func (node *Node) HandleJoin(req JoinRequest) (JoinResponse, error) {
 	if node.lastIndex() != 0 {
 		return JoinResponse{}, fmt.Errorf("%w (it has %d log entries)", ErrNotEmpty, node.lastIndex())
 	}
-	// The node has no history, so its old term and vote matter to nobody else.
-	if err := node.termStore.Save(0, nobody); err != nil {
-		return JoinResponse{}, fmt.Errorf("raft: reset term: %w", err)
+	if err := node.saveState(State{VotedFor: nobody}); err != nil {
+		return JoinResponse{}, fmt.Errorf("raft: reset state: %w", err)
 	}
-	node.currentTerm = 0
-	node.votedFor = nobody
 	node.role = follower
 	node.leaderID = nobody
 	node.joining = true
@@ -153,24 +206,29 @@ func (node *Node) HandleJoin(req JoinRequest) (JoinResponse, error) {
 	return JoinResponse{NodeID: node.id}, node.reloadMembers()
 }
 
-// reloadMembers sets the configuration from the newest config entry in the log.
-// A log without one belongs to a cluster of just this node, unless the node is joining another cluster.
 func (node *Node) reloadMembers() error {
-	node.members = maps.Clone(node.initialMembers)
-	node.configIndex = 0
-	if node.joining {
+	switch {
+	case len(node.committedMembers) > 0:
+		node.members = node.committedMembers
+	case node.joining:
 		node.members = map[int]string{}
+	default:
+		node.members = map[int]string{node.id: node.address}
 	}
+	node.membershipIndex = node.committedMembersIndex
 	for _, entry := range slices.Backward(node.log) {
-		if entry.Type != wal.EntryConfig {
+		if entry.Index <= node.committedMembersIndex {
+			break
+		}
+		if entry.Type != wal.EntryMembership {
 			continue
 		}
 		members, err := decodeMembers(entry.Value)
 		if err != nil {
-			return fmt.Errorf("raft: config entry %d: %w", entry.Index, err)
+			return fmt.Errorf("raft: membership entry %d: %w", entry.Index, err)
 		}
 		node.members = members
-		node.configIndex = entry.Index
+		node.membershipIndex = entry.Index
 		break
 	}
 	node.syncTransportPeers()
@@ -200,7 +258,6 @@ func (node *Node) isMember() bool {
 	return ok
 }
 
-// peers are the other voting members.
 func (node *Node) peers() []int {
 	var peers []int
 	for id := range node.members {
@@ -212,7 +269,12 @@ func (node *Node) peers() []int {
 	return peers
 }
 
-// replicationTargets are the peers plus nodes being caught up before they join.
+func (node *Node) isReplicationTarget(id int) bool {
+	_, isMember := node.members[id]
+	_, isLearner := node.learners[id]
+	return id != node.id && (isMember || isLearner)
+}
+
 func (node *Node) replicationTargets() []int {
 	targets := node.peers()
 	for id := range node.learners {
@@ -222,11 +284,7 @@ func (node *Node) replicationTargets() []int {
 }
 
 func encodeMembers(members map[int]string) ([]byte, error) {
-	list := make([]member, 0, len(members))
-	for _, id := range slices.Sorted(maps.Keys(members)) {
-		list = append(list, member{ID: id, Address: members[id]})
-	}
-	return json.Marshal(list)
+	return json.Marshal(membersToList(members))
 }
 
 func decodeMembers(value []byte) (map[int]string, error) {
@@ -234,9 +292,21 @@ func decodeMembers(value []byte) (map[int]string, error) {
 	if err := json.Unmarshal(value, &list); err != nil {
 		return nil, err
 	}
+	return membersFromList(list), nil
+}
+
+func membersToList(members map[int]string) []member {
+	list := make([]member, 0, len(members))
+	for _, id := range slices.Sorted(maps.Keys(members)) {
+		list = append(list, member{ID: id, Address: members[id]})
+	}
+	return list
+}
+
+func membersFromList(list []member) map[int]string {
 	members := make(map[int]string, len(list))
 	for _, m := range list {
 		members[m.ID] = m.Address
 	}
-	return members, nil
+	return members
 }

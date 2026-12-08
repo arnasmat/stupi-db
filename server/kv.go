@@ -14,8 +14,6 @@ import (
 
 var errNoLeader = errors.New("no leader right now (an election is probably running), try again")
 
-// kvServer runs query lines on this node. Reads use this node's tree; commands only the
-// leader can run (writes, cluster changes) are forwarded to the leader.
 type kvServer struct {
 	kvpb.UnimplementedKVServer
 	engine    *query.Engine
@@ -25,7 +23,6 @@ type kvServer struct {
 
 func (server *kvServer) Execute(ctx context.Context, req *kvpb.ExecuteRequest) (*kvpb.ExecuteResponse, error) {
 	output, err := server.engine.Execute(req.GetLine())
-	// A forwarded command is not forwarded again: if leadership moved meanwhile, the error goes back.
 	if errors.Is(err, raft.ErrNotLeader) && !req.GetForwarded() {
 		return server.forwardToLeader(ctx, req.GetLine())
 	}
@@ -47,8 +44,6 @@ func (server *kvServer) forwardToLeader(ctx context.Context, line string) (*kvpb
 	return resp, nil
 }
 
-// nodeStorage is what queries run against: reads from this node's tree,
-// writes and cluster commands through its Raft node.
 type nodeStorage struct {
 	*replicated.Replica
 }
@@ -59,6 +54,10 @@ func (storage nodeStorage) TransferLeadership(nodeID int) error {
 
 func (storage nodeStorage) AddNode(address string) (int, error) {
 	return storage.Node().AddMember(address)
+}
+
+func (storage nodeStorage) RemoveNode(nodeID int) error {
+	return storage.Node().RemoveMember(nodeID)
 }
 
 func (storage nodeStorage) Nodes() []query.NodeInfo {

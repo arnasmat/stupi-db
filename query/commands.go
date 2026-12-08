@@ -30,6 +30,7 @@ func commands(configuration config.Manager) map[string]command {
 		continueCommand(),
 		leaderCommand(),
 		addNodeCommand(),
+		removeNodeCommand(),
 		nodesCommand(),
 		helpCommand(),
 		confSetCommand(configuration),
@@ -254,6 +255,25 @@ func queryAddNode(storage Storage, args []string) (string, error) {
 		return "", fmt.Errorf("addnode: %w", err)
 	}
 	return fmt.Sprintf("node %d added", nodeID), nil
+}
+
+func removeNodeCommand() command {
+	return command{name: "REMOVENODE", argsCount: 1, documentation: "REMOVENODE <node>", query: queryRemoveNode}
+}
+
+func queryRemoveNode(storage Storage, args []string) (string, error) {
+	nodeID, err := strconv.Atoi(args[0])
+	if err != nil {
+		return "", fmt.Errorf("removenode: node must be a number, got %q", args[0])
+	}
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("removenode: this storage is not a cluster")
+	}
+	if err := manager.RemoveNode(nodeID); err != nil {
+		return "", fmt.Errorf("removenode: %w", err)
+	}
+	return fmt.Sprintf("node %d removed", nodeID), nil
 }
 
 func nodesCommand() command {

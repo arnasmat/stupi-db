@@ -28,7 +28,6 @@ type peer struct {
 	client     raftpb.RaftClient
 }
 
-// Client sends Raft messages to other nodes over gRPC. It implements raft.MembershipTransport.
 type Client struct {
 	mu    sync.Mutex
 	peers map[int]peer
@@ -38,19 +37,19 @@ func NewClient() *Client {
 	return &Client{peers: make(map[int]peer)}
 }
 
-// SetPeerAddresses records where the given peers listen, reconnecting any whose address changed.
-// Peers not listed are left alone.
 func (client *Client) SetPeerAddresses(addresses map[int]string) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 
-	for id, address := range addresses {
-		existing, connected := client.peers[id]
-		if connected && existing.address == address {
-			continue
-		}
-		if connected {
+	for id, existing := range client.peers {
+		if addresses[id] != existing.address {
 			closeConnection(existing)
+			delete(client.peers, id)
+		}
+	}
+	for id, address := range addresses {
+		if _, connected := client.peers[id]; connected {
+			continue
 		}
 		connection, err := dial(address)
 		if err != nil {
@@ -113,8 +112,6 @@ func (client *Client) TimeoutNow(peerID int, req raft.TimeoutNowRequest) error {
 	return nil
 }
 
-// Join asks the node at address to join the sender's cluster. That node is not a peer yet,
-// so this uses its own short-lived connection.
 func (client *Client) Join(address string, req raft.JoinRequest) (raft.JoinResponse, error) {
 	connection, err := dial(address)
 	if err != nil {

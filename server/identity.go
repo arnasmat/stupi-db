@@ -12,8 +12,6 @@ import (
 
 const idFileName = "node.id"
 
-// loadOrCreateID returns the node id stored in dir, choosing a random one on first start.
-// The id belongs to the data: moving the directory keeps it, a new directory is a new node.
 func loadOrCreateID(dir string) (int, error) {
 	path := filepath.Join(dir, idFileName)
 	data, err := os.ReadFile(path)

@@ -22,11 +22,9 @@ const (
 )
 
 type ExecuteRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Line  string                 `protobuf:"bytes,1,opt,name=line,proto3" json:"line,omitempty"`
-	// forwarded is set when a follower passes the command on to the leader,
-	// so it is forwarded at most once.
-	Forwarded     bool `protobuf:"varint,2,opt,name=forwarded,proto3" json:"forwarded,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Line          string                 `protobuf:"bytes,1,opt,name=line,proto3" json:"line,omitempty"`
+	Forwarded     bool                   `protobuf:"varint,2,opt,name=forwarded,proto3" json:"forwarded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -76,10 +74,9 @@ func (x *ExecuteRequest) GetForwarded() bool {
 }
 
 type ExecuteResponse struct {
-	state  protoimpl.MessageState `protogen:"open.v1"`
-	Output string                 `protobuf:"bytes,1,opt,name=output,proto3" json:"output,omitempty"`
-	// error is set when the command failed.
-	Error         string `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Output        string                 `protobuf:"bytes,1,opt,name=output,proto3" json:"output,omitempty"`
+	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

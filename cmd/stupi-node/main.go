@@ -44,7 +44,6 @@ func run(cfg server.Config) error {
 	return node.Close()
 }
 
-// reportLeaderChanges prints whenever this node sees a new leader, until ctx is done.
 func reportLeaderChanges(ctx context.Context, node *raft.Node) {
 	ticker := time.NewTicker(statusPollInterval)
 	defer ticker.Stop()

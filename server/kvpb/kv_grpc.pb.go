@@ -25,8 +25,6 @@ const (
 // KVClient is the client API for KV service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// KV is the client-facing API: run one query line, e.g. "PUT a 1", on a node.
 type KVClient interface {
 	Execute(ctx context.Context, in *ExecuteRequest, opts ...grpc.CallOption) (*ExecuteResponse, error)
 }
@@ -52,8 +50,6 @@ func (c *kVClient) Execute(ctx context.Context, in *ExecuteRequest, opts ...grpc
 // KVServer is the server API for KV service.
 // All implementations must embed UnimplementedKVServer
 // for forward compatibility.
-//
-// KV is the client-facing API: run one query line, e.g. "PUT a 1", on a node.
 type KVServer interface {
 	Execute(context.Context, *ExecuteRequest) (*ExecuteResponse, error)
 	mustEmbedUnimplementedKVServer()

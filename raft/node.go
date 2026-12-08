@@ -48,17 +48,19 @@ type Node struct {
 	transferringTo   int
 
 	address         string
-	initialMembers  map[int]string
 	members         map[int]string
-	configIndex     uint64
+	membershipIndex uint64
 	learners        map[int]string
 	joining         bool
 	changingMembers bool
 
+	committedMembers      map[int]string
+	committedMembersIndex uint64
+
 	transport    Transport
 	stateMachine StateMachine
 	logStore     LogStore
-	termStore    TermStore
+	stateStore   StateStore
 
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
@@ -85,16 +87,14 @@ type Status struct {
 	LeaderID int
 }
 
-// NewNode creates a node reachable at address. peerIDs are the initial other members,
-// used until the log contains a config entry; with none the node is a cluster of itself.
-func NewNode(id int, address string, peerIDs []int, transport Transport, stateMachine StateMachine, logStore LogStore, termStore TermStore, appliedIndex uint64) (*Node, error) {
+func NewNode(id int, address string, transport Transport, stateMachine StateMachine, logStore LogStore, stateStore StateStore, appliedIndex uint64) (*Node, error) {
 	storedEntries, err := logStore.Entries()
 	if err != nil {
 		return nil, fmt.Errorf("raft: load log: %w", err)
 	}
-	storedTerm, storedVote, err := termStore.Load()
+	stored, err := stateStore.Load()
 	if err != nil {
-		return nil, fmt.Errorf("raft: load term: %w", err)
+		return nil, fmt.Errorf("raft: load state: %w", err)
 	}
 	node := &Node{
 		id:           id,
@@ -105,15 +105,14 @@ func NewNode(id int, address string, peerIDs []int, transport Transport, stateMa
 		transport:    transport,
 		stateMachine: stateMachine,
 		logStore:     logStore,
-		termStore:    termStore,
+		stateStore:   stateStore,
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
 
+		committedMembers:      stored.Members,
+		committedMembersIndex: stored.MembersIndex,
+
 		waitingProposals: make(map[uint64]*proposalResult),
-	}
-	node.initialMembers = map[int]string{id: address}
-	for _, peerID := range peerIDs {
-		node.initialMembers[peerID] = ""
 	}
 	if err := node.reloadMembers(); err != nil {
 		return nil, err
@@ -124,9 +123,9 @@ func NewNode(id int, address string, peerIDs []int, transport Transport, stateMa
 	node.lastApplied = appliedIndex
 	node.commitIndex = appliedIndex
 	lastLogTerm, _ := node.termAt(node.lastIndex())
-	node.currentTerm = max(storedTerm, lastLogTerm)
-	if storedTerm == node.currentTerm {
-		node.votedFor = storedVote
+	node.currentTerm = max(stored.Term, lastLogTerm)
+	if stored.Term == node.currentTerm {
+		node.votedFor = stored.VotedFor
 	}
 	node.resetElectionTimer()
 	return node, nil
@@ -191,11 +190,29 @@ func (node *Node) saveTermAndVote(term uint64, votedFor int) error {
 	if term == node.currentTerm && votedFor == node.votedFor {
 		return nil
 	}
-	if err := node.termStore.Save(term, votedFor); err != nil {
+	state := node.state()
+	state.Term, state.VotedFor = term, votedFor
+	if err := node.saveState(state); err != nil {
 		return fmt.Errorf("raft: save term %d: %w", term, err)
 	}
-	node.currentTerm = term
-	node.votedFor = votedFor
+	return nil
+}
+
+func (node *Node) state() State {
+	return State{
+		Term:         node.currentTerm,
+		VotedFor:     node.votedFor,
+		Members:      node.committedMembers,
+		MembersIndex: node.committedMembersIndex,
+	}
+}
+
+func (node *Node) saveState(state State) error {
+	if err := node.stateStore.Save(state); err != nil {
+		return err
+	}
+	node.currentTerm, node.votedFor = state.Term, state.VotedFor
+	node.committedMembers, node.committedMembersIndex = state.Members, state.MembersIndex
 	return nil
 }
 
@@ -215,22 +232,22 @@ func (node *Node) mergeEntries(entries []wal.Entry) error {
 		if node.hasEntry(entry.Index, entry.Term) {
 			continue
 		}
-		configChanged := false
+		membershipChanged := false
 		if entry.Index <= node.lastIndex() {
 			if err := node.logStore.TruncateAfter(entry.Index - 1); err != nil {
 				return fmt.Errorf("raft: truncate log after %d: %w", entry.Index-1, err)
 			}
 			node.log = node.log[:entry.Index-1]
-			configChanged = true
+			membershipChanged = true
 		}
 		for _, newEntry := range entries[i:] {
 			if err := node.logStore.Append(newEntry); err != nil {
 				return fmt.Errorf("raft: store entry %d: %w", newEntry.Index, err)
 			}
 			node.log = append(node.log, newEntry)
-			configChanged = configChanged || newEntry.Type == wal.EntryConfig
+			membershipChanged = membershipChanged || newEntry.Type == wal.EntryMembership
 		}
-		if configChanged {
+		if membershipChanged {
 			return node.reloadMembers()
 		}
 		return nil
@@ -253,10 +270,8 @@ func (node *Node) Propose(entryType wal.EntryType, key, value []byte) (existed b
 	if node.role != leader || node.transferringTo != nobody {
 		return false, ErrNotLeader
 	}
-	// A single-node cluster's first entry records the configuration, so a node that later
-	// copies this log while joining knows it is not a member yet, even after a restart.
 	if node.lastIndex() == 0 && len(node.members) == 1 {
-		if _, err := node.appendConfig(node.members); err != nil {
+		if _, err := node.appendMembership(node.members); err != nil {
 			return false, err
 		}
 	}
@@ -356,7 +371,7 @@ func (node *Node) replicateAndCommit() error {
 
 func (node *Node) replicateTo(peerID int) {
 	term := node.currentTerm
-	for {
+	for node.isReplicationTarget(peerID) {
 		req := node.requestFor(peerID)
 
 		node.mu.Unlock()
@@ -366,7 +381,7 @@ func (node *Node) replicateTo(peerID int) {
 		if err != nil {
 			return
 		}
-		if node.adoptNewerTerm(resp.Term) || node.role != leader || node.currentTerm != term {
+		if node.adoptNewerTerm(resp.Term) || node.role != leader || node.currentTerm != term || !node.isReplicationTarget(peerID) {
 			return
 		}
 		if resp.Success {
@@ -392,8 +407,6 @@ func (node *Node) requestFor(peerID int) AppendEntriesRequest {
 	}
 }
 
-// maxBatchBytes keeps one AppendEntries well under gRPC's 4 MB message limit;
-// a peer far behind catches up over several requests.
 const maxBatchBytes = 1 << 20
 
 func batch(entries []wal.Entry) []wal.Entry {
@@ -451,6 +464,11 @@ func (node *Node) isMajority(count int) bool {
 func (node *Node) applyCommitted() error {
 	for node.lastApplied < node.commitIndex {
 		entry := node.log[node.lastApplied]
+		if entry.Type == wal.EntryMembership {
+			if err := node.saveCommittedMembers(entry); err != nil {
+				return err
+			}
+		}
 		existed, err := node.stateMachine.Apply(entry)
 		if err != nil {
 			return fmt.Errorf("raft: apply entry %d: %w", entry.Index, err)

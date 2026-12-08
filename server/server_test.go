@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -196,4 +197,35 @@ func startNodeAt(t *testing.T, listen string) *Server {
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	return server
+}
+
+func TestFollowerForwardsRemoveNodeToTheLeader(t *testing.T) {
+	leader, follower := startTwoNodeCluster(t)
+	third := startNode(t, t.TempDir())
+	if resp := execute(t, leader.Address(), "ADDNODE "+third.Address()); resp.GetError() != "" {
+		t.Fatal(resp.GetError())
+	}
+	thirdID := third.Node().Status().ID
+
+	resp := execute(t, follower.Address(), fmt.Sprintf("REMOVENODE %d", thirdID))
+
+	if resp.GetError() != "" || resp.GetOutput() != fmt.Sprintf("node %d removed", thirdID) {
+		t.Fatalf("REMOVENODE through the follower = %+v", resp)
+	}
+	if members := leader.Node().Members(); len(members) != 2 {
+		t.Fatalf("leader has %d members after the removal, want 2", len(members))
+	}
+	if resp := execute(t, follower.Address(), "PUT a 1"); resp.GetError() != "" {
+		t.Fatalf("write after the removal: %s", resp.GetError())
+	}
+}
+
+func TestRemovingTheLeaderIsRefused(t *testing.T) {
+	leader, _ := startTwoNodeCluster(t)
+
+	resp := execute(t, leader.Address(), fmt.Sprintf("REMOVENODE %d", leader.Node().Status().ID))
+
+	if !strings.Contains(resp.GetError(), "make another node the leader first") {
+		t.Fatalf("REMOVENODE of the leader = %+v, want a refusal", resp)
+	}
 }

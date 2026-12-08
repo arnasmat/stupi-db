@@ -35,7 +35,7 @@ func newCommandTestEngine(t *testing.T) (*Engine, *bplustreestore.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	replica, err := replicated.NewReplica(1, "", nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	replica, err := replicated.NewReplica(1, "", nil, store, log, raft.NewFileStateStore(filepath.Join(dir, "raft-state.json")))
 	if err != nil {
 		t.Fatal(err)
 	}

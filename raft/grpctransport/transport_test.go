@@ -5,10 +5,8 @@ package grpctransport
 import (
 	"bytes"
 	"errors"
-	"maps"
 	"net"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -36,11 +34,9 @@ func listen(t *testing.T) net.Listener {
 	return listener
 }
 
-// startNode starts a node serving on listener. With no peers it is a single-node cluster.
-func startNode(t *testing.T, id int, listener net.Listener, peerAddresses map[int]string) testNode {
+func startNode(t *testing.T, id int, listener net.Listener) testNode {
 	t.Helper()
 	client := NewClient()
-	client.SetPeerAddresses(peerAddresses)
 	t.Cleanup(func() { _ = client.Close() })
 
 	dir := t.TempDir()
@@ -56,8 +52,7 @@ func startNode(t *testing.T, id int, listener net.Listener, peerAddresses map[in
 	t.Cleanup(func() { _ = log.Close() })
 
 	address := listener.Addr().String()
-	peerIDs := slices.Sorted(maps.Keys(peerAddresses))
-	replica, err := replicated.NewReplica(id, address, peerIDs, client, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	replica, err := replicated.NewReplica(id, address, client, store, log, raft.NewFileStateStore(filepath.Join(dir, "raft-state.json")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,29 +63,23 @@ func startNode(t *testing.T, id int, listener net.Listener, peerAddresses map[in
 	return testNode{replica: replica, server: server, address: address}
 }
 
-func startCluster(t *testing.T, size int) []testNode {
-	t.Helper()
-	listeners := make(map[int]net.Listener)
-	addresses := make(map[int]string)
-	for id := 1; id <= size; id++ {
-		listeners[id] = listen(t)
-		addresses[id] = listeners[id].Addr().String()
-	}
-
-	nodes := make([]testNode, 0, size)
-	for id := 1; id <= size; id++ {
-		peerAddresses := maps.Clone(addresses)
-		delete(peerAddresses, id)
-		nodes = append(nodes, startNode(t, id, listeners[id], peerAddresses))
-	}
-	return nodes
-}
-
 func startSingleNodes(t *testing.T, count int) []testNode {
 	t.Helper()
 	nodes := make([]testNode, 0, count)
 	for id := 1; id <= count; id++ {
-		nodes = append(nodes, startNode(t, id, listen(t), nil))
+		nodes = append(nodes, startNode(t, id, listen(t)))
+	}
+	return nodes
+}
+
+func startCluster(t *testing.T, size int) []testNode {
+	t.Helper()
+	nodes := startSingleNodes(t, size)
+	mustCampaign(t, nodes[0])
+	for _, node := range nodes[1:] {
+		if _, err := nodes[0].replica.Node().AddMember(node.address); err != nil {
+			t.Fatalf("AddMember(%s): %v", node.address, err)
+		}
 	}
 	return nodes
 }
@@ -141,7 +130,6 @@ func TestEntryTypeOutOfRangeIsRejected(t *testing.T) {
 
 func TestWritesReplicateOverGRPC(t *testing.T) {
 	nodes := startCluster(t, 3)
-	mustCampaign(t, nodes[0])
 
 	if err := nodes[0].replica.Put([]byte("a"), []byte("1")); err != nil {
 		t.Fatal(err)
@@ -175,7 +163,6 @@ func TestUnreachablePeerReturnsErrUnreachable(t *testing.T) {
 
 func TestNewLeaderTakesOverWhenTheOldOneStops(t *testing.T) {
 	nodes := startCluster(t, 3)
-	mustCampaign(t, nodes[0])
 	if err := nodes[0].replica.Put([]byte("a"), []byte("1")); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +182,6 @@ func TestNewLeaderTakesOverWhenTheOldOneStops(t *testing.T) {
 
 func TestLeadershipTransferOverGRPC(t *testing.T) {
 	nodes := startCluster(t, 3)
-	mustCampaign(t, nodes[0])
 
 	if err := nodes[0].replica.Node().TransferLeadership(2); err != nil {
 		t.Fatal(err)
@@ -238,13 +224,7 @@ func TestSingleNodesJoinIntoOneClusterOverGRPC(t *testing.T) {
 }
 
 func TestJoinedNodesElectANewLeaderOverGRPC(t *testing.T) {
-	nodes := startSingleNodes(t, 3)
-	mustCampaign(t, nodes[0])
-	for _, node := range nodes[1:] {
-		if _, err := nodes[0].replica.Node().AddMember(node.address); err != nil {
-			t.Fatal(err)
-		}
-	}
+	nodes := startCluster(t, 3)
 
 	nodes[0].server.Stop()
 	mustCampaign(t, nodes[1])
@@ -280,5 +260,24 @@ func TestJoinUnreachableAddressOverGRPC(t *testing.T) {
 
 	if !errors.Is(err, raft.ErrUnreachable) {
 		t.Fatalf("AddMember = %v, want ErrUnreachable", err)
+	}
+}
+
+func TestSetPeerAddressesDropsPeersNoLongerListed(t *testing.T) {
+	nodes := startSingleNodes(t, 1)
+	client := NewClient()
+	defer func() { _ = client.Close() }()
+	client.SetPeerAddresses(map[int]string{1: nodes[0].address})
+	if _, err := client.AppendEntries(1, raft.AppendEntriesRequest{Term: 1, LeaderID: 2}); err != nil {
+		t.Fatalf("listed peer: %v", err)
+	}
+
+	client.SetPeerAddresses(map[int]string{})
+
+	if _, err := client.AppendEntries(1, raft.AppendEntriesRequest{Term: 1, LeaderID: 2}); !errors.Is(err, raft.ErrUnreachable) {
+		t.Fatalf("dropped peer: err = %v, want ErrUnreachable", err)
+	}
+	if len(client.peers) != 0 {
+		t.Fatalf("client still holds %d connections", len(client.peers))
 	}
 }

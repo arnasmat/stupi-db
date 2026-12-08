@@ -13,8 +13,6 @@ import (
 	"github.com/arnasmat/stupi-db/server/kvpb"
 )
 
-// forwarder runs commands on the leader for a follower. It keeps one connection per
-// leader address it has used; gRPC reconnects them on its own if the leader restarts.
 type forwarder struct {
 	mu          sync.Mutex
 	connections map[string]*grpc.ClientConn
