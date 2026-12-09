@@ -163,7 +163,7 @@ func TestEmptyTraverseCommand(t *testing.T) {
 
 func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
 	engine, _ := newCommandTestEngine(t)
-	if got := executeCommand(t, engine, "CONFLIST"); got != "NO SETTINGS FOR THIS STAGE" {
+	if got := executeCommand(t, engine, "CONFLIST"); !strings.HasPrefix(got, "NO_WRITE_RESPONSE=false\t") {
 		t.Fatalf("runtime config list = %q", got)
 	}
 	if got := executeCommand(t, engine, "CONFGET pagesize"); got != "8192" {
@@ -171,6 +171,10 @@ func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
 	}
 	if got := executeCommand(t, engine, "CONFSET pagesize 16384"); got != "NOT FOUND" {
 		t.Fatalf("runtime CONFSET for create-only setting = %q", got)
+	}
+	executeCommand(t, engine, "CONFSET NO_WRITE_RESPONSE true")
+	if got := executeCommand(t, engine, "CONFGET NO_WRITE_RESPONSE"); got != "true" {
+		t.Fatalf("runtime CONFGET NO_WRITE_RESPONSE = %q, want true", got)
 	}
 }
 

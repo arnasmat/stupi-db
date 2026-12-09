@@ -32,10 +32,11 @@ func (remote *blockedWriteClient) Execute(ctx context.Context, req *kvpb.Execute
 }
 
 func TestNoWriteResponseDoesNotWait(t *testing.T) {
+	t.Chdir(t.TempDir())
 	const writes = 128
 	remote := &blockedWriteClient{started: make(chan struct{}, writes), release: make(chan struct{})}
 	client := &client{kv: remote}
-	client.commands = query.NewClientEngine(&client.noWriteResponse)
+	client.commands = query.NewEngine(nil)
 	defer close(remote.release)
 	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE true"); err != nil {
 		t.Fatal(err)
@@ -82,6 +83,7 @@ func TestNoWriteResponseDoesNotWait(t *testing.T) {
 }
 
 func TestNoWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
+	t.Chdir(t.TempDir())
 	node := startNode(t)
 	waitForLeader(t, node)
 	client, err := connect(node.Address())

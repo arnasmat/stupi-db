@@ -19,15 +19,8 @@ type Engine struct {
 }
 
 func NewEngine(storage Storage) *Engine {
-	return &Engine{
-		storage:  storage,
-		commands: commands(config.NewManager(config.StageWhileRunning)),
-	}
-}
-
-func NewClientEngine(noWriteResponse *bool) *Engine {
-	configuration := config.NewClientManager(noWriteResponse)
-	return &Engine{commands: commands(configuration), configuration: configuration}
+	configuration := config.NewManager(config.StageWhileRunning)
+	return &Engine{storage: storage, commands: commands(configuration), configuration: configuration}
 }
 
 func (engine *Engine) Execute(line string) (string, error) {

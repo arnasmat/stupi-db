@@ -6,17 +6,16 @@ import (
 )
 
 type Manager struct {
-	stage    Stage
-	settings map[string]Setting
+	stage Stage
 }
 
 func NewManager(stage Stage) Manager {
-	return Manager{stage: stage, settings: Settings()}
+	return Manager{stage: stage}
 }
 
 func (manager Manager) Settings() []Setting {
 	var matching []Setting
-	for _, setting := range manager.settings {
+	for _, setting := range Settings() {
 		if setting.Stage == manager.stage {
 			matching = append(matching, setting)
 		}
@@ -28,7 +27,7 @@ func (manager Manager) Settings() []Setting {
 }
 
 func (manager Manager) setting(name string) (Setting, bool) {
-	setting, exists := manager.settings[strings.ToUpper(name)]
+	setting, exists := Settings()[strings.ToUpper(name)]
 	return setting, exists && setting.Stage == manager.stage
 }
 

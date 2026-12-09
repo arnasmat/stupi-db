@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/arnasmat/stupi-db/config"
 	"github.com/arnasmat/stupi-db/query"
 	"github.com/arnasmat/stupi-db/server/kvpb"
 )
@@ -24,8 +25,6 @@ type client struct {
 	connection *grpc.ClientConn
 	kv         kvpb.KVClient
 	commands   *query.Engine
-
-	noWriteResponse bool
 }
 
 func connect(address string) (*client, error) {
@@ -34,7 +33,7 @@ func connect(address string) (*client, error) {
 		return nil, fmt.Errorf("connect to %s: %w", address, err)
 	}
 	client := &client{address: address, connection: connection, kv: kvpb.NewKVClient(connection)}
-	client.commands = query.NewClientEngine(&client.noWriteResponse)
+	client.commands = query.NewEngine(nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -48,9 +47,15 @@ func connect(address string) (*client, error) {
 }
 
 func (client *client) Execute(line string) (string, error) {
-	if client.noWriteResponse && client.commands.IsWrite(line) {
-		go client.execute(line)
-		return "", nil
+	if client.commands.IsWrite(line) {
+		noWriteResponse, err := config.NoWriteResponse()
+		if err != nil {
+			return "", err
+		}
+		if noWriteResponse {
+			go client.execute(line)
+			return "", nil
+		}
 	}
 
 	output, handled, err := client.commands.ExecuteConfiguration(line)

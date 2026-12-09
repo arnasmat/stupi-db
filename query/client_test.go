@@ -7,8 +7,8 @@ import (
 )
 
 func TestClientConfigurationUsesSharedHandlers(t *testing.T) {
-	var enabled bool
-	engine := NewClientEngine(&enabled)
+	t.Chdir(t.TempDir())
+	engine := NewEngine(nil)
 	for _, step := range []struct{ line, want string }{
 		{"CONFGET NO_WRITE_RESPONSE", "false"},
 		{`confset "no_write_response" "true"`, ""},

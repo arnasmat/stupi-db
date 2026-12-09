@@ -56,6 +56,7 @@ func (stage Stage) String() string {
 func Settings() map[string]Setting {
 	all := []Setting{
 		pageSizeSetting(),
+		noWriteResponseSetting(),
 	}
 
 	registry := make(map[string]Setting)
@@ -65,7 +66,10 @@ func Settings() map[string]Setting {
 	return registry
 }
 
-const PageSizeName = "PAGESIZE"
+const (
+	PageSizeName        = "PAGESIZE"
+	NoWriteResponseName = "NO_WRITE_RESPONSE"
+)
 
 func pageSizeSetting() Setting {
 	return Setting{
@@ -109,6 +113,32 @@ func ParsePageSize(value string) (uint32, error) {
 		return 0, fmt.Errorf("%s must be a power of 2", PageSizeName)
 	}
 	return uint32(parsed), nil
+}
+
+func noWriteResponseSetting() Setting {
+	return Setting{
+		Name:          NoWriteResponseName,
+		defaultValue:  "false",
+		Documentation: "Do not wait for write responses",
+		Stage:         StageWhileRunning,
+		Get: func() (string, error) {
+			return noWriteResponseSetting().getSettingOrDefault()
+		},
+		set: func(value string) error {
+			if _, err := strconv.ParseBool(value); err != nil {
+				return err
+			}
+			return setSetting(NoWriteResponseName, value)
+		},
+	}
+}
+
+func NoWriteResponse() (bool, error) {
+	value, err := noWriteResponseSetting().getSettingOrDefault()
+	if err != nil {
+		return false, err
+	}
+	return strconv.ParseBool(value)
 }
 
 var ErrSettingNotFound = errors.New("not found in file")
