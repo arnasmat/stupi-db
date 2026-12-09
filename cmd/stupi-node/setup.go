@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/arnasmat/stupi-db/config"
+	"github.com/arnasmat/stupi-db/query"
 	"github.com/arnasmat/stupi-db/server"
 )
 
@@ -42,11 +43,23 @@ func prepareDatabaseCreation(in io.Reader, out io.Writer, cfg *server.Config, in
 
 func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bool, error) {
 	configuration := config.NewManager(config.StageBeforeCreate)
-	if _, err := fmt.Fprintln(out, "Configure new database: CONFGET, CONFSET, CONFLIST, CREATE, CANCEL"); err != nil {
+	if cfg.PageSize != 0 {
+		configuration = configuration.WithInitialValues(map[string]string{
+			config.PageSizeName: strconv.FormatUint(uint64(cfg.PageSize), 10),
+		})
+	}
+	engine := query.NewConfigurationEngine(configuration)
+	if _, err := fmt.Fprintln(out, "Configure new database (CREATE to start, CANCEL to exit)."); err != nil {
 		return false, err
 	}
-	if err := writeConfigSettings(out, configuration, cfg.PageSize); err != nil {
-		return false, err
+	for _, command := range []string{"HELP", "CONFLIST"} {
+		output, err := engine.Execute(command)
+		if err != nil {
+			return false, err
+		}
+		if _, err := fmt.Fprintln(out, output); err != nil {
+			return false, err
+		}
 	}
 
 	for {
@@ -57,6 +70,7 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return false, readErr
 		}
+		line = strings.TrimSpace(line)
 		args := strings.Fields(line)
 		if len(args) == 0 {
 			if errors.Is(readErr, io.EOF) {
@@ -65,87 +79,33 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 			continue
 		}
 
+		var output string
+		var err error
 		switch strings.ToUpper(args[0]) {
-		case "CONF", "CONFLIST":
-			if len(args) != 1 {
-				if _, err := fmt.Fprintln(out, "usage: CONFLIST"); err != nil {
-					return false, err
-				}
-				continue
-			}
-			if err := writeConfigSettings(out, configuration, cfg.PageSize); err != nil {
-				return false, err
-			}
-		case "CONFGET":
-			if len(args) != 2 {
-				if _, err := fmt.Fprintln(out, "usage: CONFGET <setting>"); err != nil {
-					return false, err
-				}
-				continue
-			}
-			value, found, err := creationSettingValue(configuration, cfg.PageSize, args[1])
-			if err != nil {
-				if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
-					return false, writeErr
-				}
-			} else if !found {
-				if _, err := fmt.Fprintln(out, "NOT FOUND"); err != nil {
-					return false, err
-				}
-			} else if _, err := fmt.Fprintln(out, value); err != nil {
-				return false, err
-			}
-		case "CONFSET":
-			if len(args) != 3 {
-				if _, err := fmt.Fprintln(out, "usage: CONFSET <setting> <value>"); err != nil {
-					return false, err
-				}
-				continue
-			}
-			found, err := configuration.Set(args[1], args[2])
-			if err != nil {
-				if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
-					return false, writeErr
-				}
-			} else if !found {
-				if _, err := fmt.Fprintln(out, "NOT FOUND"); err != nil {
-					return false, err
-				}
-			} else {
-				if strings.EqualFold(args[1], config.PageSizeName) {
-					// An explicit setup edit supersedes the initial flag value.
-					cfg.PageSize = 0
-				}
-				if _, err := fmt.Fprintln(out, "OK"); err != nil {
-					return false, err
-				}
-			}
 		case "CREATE":
 			if len(args) != 1 {
-				if _, err := fmt.Fprintln(out, "usage: CREATE"); err != nil {
-					return false, err
+				err = fmt.Errorf("%w for CREATE (usage: CREATE)", query.ErrWrongArgsCount)
+			} else {
+				var value string
+				value, _, err = configuration.Get(config.PageSizeName)
+				if err == nil {
+					cfg.PageSize, err = config.ParsePageSize(value)
 				}
-				continue
-			}
-			if cfg.PageSize == 0 {
-				pageSize, err := config.PageSize()
-				if err != nil {
-					if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
-						return false, writeErr
-					}
-					continue
+				if err == nil {
+					return true, nil
 				}
-				cfg.PageSize = pageSize
 			}
-			return true, nil
 		case "CANCEL":
 			return false, nil
-		case "HELP":
-			if _, err := fmt.Fprintln(out, "CONFGET <setting>\nCONFSET <setting> <value>\nCONFLIST\nCREATE\nCANCEL"); err != nil {
-				return false, err
-			}
 		default:
-			if _, err := fmt.Fprintf(out, "unknown creation command %q\n", args[0]); err != nil {
+			output, err = engine.Execute(line)
+		}
+		if err != nil {
+			if _, writeErr := fmt.Fprintln(out, "error:", err); writeErr != nil {
+				return false, writeErr
+			}
+		} else if output != "" {
+			if _, err := fmt.Fprintln(out, output); err != nil {
 				return false, err
 			}
 		}
@@ -153,27 +113,4 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 			return false, nil
 		}
 	}
-}
-
-func creationSettingValue(configuration config.Manager, pageSize uint32, name string) (string, bool, error) {
-	if strings.EqualFold(name, config.PageSizeName) && pageSize != 0 {
-		return strconv.FormatUint(uint64(pageSize), 10), true, nil
-	}
-	return configuration.Get(name)
-}
-
-func writeConfigSettings(out io.Writer, configuration config.Manager, pageSize uint32) error {
-	for _, setting := range configuration.Settings() {
-		value, found, err := creationSettingValue(configuration, pageSize, setting.Name)
-		if err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
-		if _, err := fmt.Fprintf(out, "%s=%s (%s)\n", setting.Name, value, setting.Documentation); err != nil {
-			return err
-		}
-	}
-	return nil
 }

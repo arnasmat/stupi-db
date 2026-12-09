@@ -32,30 +32,40 @@ func commands(configuration config.Manager) map[string]command {
 		addNodeCommand(),
 		removeNodeCommand(),
 		nodesCommand(),
-		helpCommand(),
-		confSetCommand(configuration),
-		confGetCommand(configuration),
-		confListCommand(configuration),
 	}
 
-	registry := make(map[string]command)
+	registry := configurationCommands(configuration)
 	for _, c := range all {
 		registry[c.name] = c
 	}
 	return registry
 }
 
-func helpCommand() command {
-	return command{name: "HELP", argsCount: 0, documentation: "HELP", query: queryHelp}
+func configurationCommands(configuration config.Manager) map[string]command {
+	registry := make(map[string]command)
+	for _, c := range []command{
+		confSetCommand(configuration),
+		confGetCommand(configuration),
+		confListCommand(configuration),
+	} {
+		registry[c.name] = c
+	}
+	registry["HELP"] = helpCommand(registry)
+	return registry
 }
 
-func queryHelp(_ Storage, _ []string) (string, error) {
-	var documentation []string
-	for _, command := range commands(config.NewManager(config.StageWhileRunning)) {
-		documentation = append(documentation, command.documentation)
+func helpCommand(registry map[string]command) command {
+	return command{
+		name: "HELP", argsCount: 0, documentation: "HELP",
+		query: func(_ Storage, _ []string) (string, error) {
+			var documentation []string
+			for _, command := range registry {
+				documentation = append(documentation, command.documentation)
+			}
+			slices.Sort(documentation)
+			return strings.Join(documentation, "\n"), nil
+		},
 	}
-	slices.Sort(documentation)
-	return strings.Join(documentation, "\n"), nil
 }
 
 func confGetCommand(configuration config.Manager) command {
@@ -64,7 +74,7 @@ func confGetCommand(configuration config.Manager) command {
 		argsCount:     1,
 		documentation: "CONFGET <setting>",
 		query: func(storage Storage, args []string) (string, error) {
-			if strings.EqualFold(args[0], config.PageSizeName) {
+			if storage != nil && strings.EqualFold(args[0], config.PageSizeName) {
 				pageSize, err := storage.PageSize()
 				if err != nil {
 					return "", err

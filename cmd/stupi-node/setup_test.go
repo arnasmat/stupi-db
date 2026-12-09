@@ -32,7 +32,7 @@ func TestPrepareDatabaseCreation(t *testing.T) {
 		{
 			name: "interactive defaults", input: "y\nCREATE\n", interactive: true,
 			wantStart: true, wantPageSize: 8192,
-			wantOutput: []string{"Create it? [y/N]", "Configure new database:", "PAGESIZE=8192", "create> "},
+			wantOutput: []string{"Create it? [y/N]", "Configure new database (", "PAGESIZE=8192", "create> "},
 		},
 		{
 			name: "empty mounted directory", input: "yes\nCREATE", interactive: true, emptyDir: true,
@@ -49,20 +49,20 @@ func TestPrepareDatabaseCreation(t *testing.T) {
 			wantStart: true, wantPageSize: 4096, wantOutput: []string{"PAGESIZE=4096", "create> 4096\n"},
 		},
 		{
-			name: "setup edit overrides initial flag", input: "Y\nconfset pagesize 16384\nCONF\nconfget pagesize\ncreate\n",
+			name: "setup edit overrides initial flag", input: "Y\nconfset \"pagesize\" \"16384\"\nCONFLIST\nconfget pagesize\ncreate\n",
 			interactive: true, flagPageSize: 4096, wantStart: true, wantPageSize: 16384, wantSavedSize: 16384,
-			wantOutput: []string{"PAGESIZE=4096", "OK", "PAGESIZE=16384", "create> 16384\n"},
+			wantOutput: []string{"PAGESIZE=4096", "PAGESIZE=16384", "create> 16384\n"},
 		},
 		{
 			name: "invalid commands allow correction", interactive: true,
 			input:     "y\n\nHELP\nCONFGET\nCONFSET\nCONFLIST extra\nCREATE extra\nBOGUS\nCONFGET unknown\nCONFSET unknown value\nCONFSET PAGESIZE 3000\nCONFSET PAGESIZE 4096\nCREATE\n",
 			wantStart: true, wantPageSize: 4096, wantSavedSize: 4096,
-			wantOutput: []string{"CONFGET <setting>", "usage: CONFGET", "usage: CONFSET", "usage: CONFLIST", "usage: CREATE", `unknown creation command "BOGUS"`, "NOT FOUND", "error:", "OK"},
+			wantOutput: []string{"CONFGET <setting>", "usage: CONFGET", "usage: CONFSET", "usage: CONFLIST", "usage: CREATE", "unknown command 'BOGUS'", "NOT FOUND", "error:"},
 		},
 		{
 			name: "invalid config can be corrected", interactive: true, configFile: "PAGESIZE=3000\n",
 			input:     "y\nCREATE\nCONFSET PAGESIZE 4096\nCREATE\n",
-			wantStart: true, wantPageSize: 4096, wantSavedSize: 4096, wantOutput: []string{"error:", "OK"},
+			wantStart: true, wantPageSize: 4096, wantSavedSize: 4096, wantOutput: []string{"error:"},
 		},
 		{name: "decline", input: "n\n", interactive: true, wantOutput: []string{"Create it?"}},
 		{name: "empty confirmation", input: "\n", interactive: true, wantOutput: []string{"Create it?"}},
@@ -201,7 +201,7 @@ func TestSetupPropagatesIOErrors(t *testing.T) {
 			t.Fatalf("input failure = (%t, %v)", start, err)
 		}
 	}
-	for writes := 0; writes <= 4; writes++ {
+	for writes := 0; writes <= 6; writes++ {
 		cfg := server.Config{Dir: "data"}
 		out := &setupErrorWriter{writesBeforeFailure: writes}
 		start, err := prepareDatabaseCreation(strings.NewReader("y\nCONFGET PAGESIZE\nCREATE\n"), out, &cfg, true)
