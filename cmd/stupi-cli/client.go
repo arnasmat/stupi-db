@@ -10,18 +10,26 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/arnasmat/stupi-db/query"
 	"github.com/arnasmat/stupi-db/server/kvpb"
 )
 
 const (
-	connectTimeout = 2 * time.Second
-	commandTimeout = time.Minute
+	connectTimeout   = 2 * time.Second
+	commandTimeout   = time.Minute
+	maxPendingWrites = 64
 )
 
 type client struct {
 	address    string
 	connection *grpc.ClientConn
 	kv         kvpb.KVClient
+	commands   *query.Engine
+
+	noWriteResponse bool
+	pendingWrites   int
+	writeResults    chan error
+	writeError      error
 }
 
 func connect(address string) (*client, error) {
@@ -29,7 +37,11 @@ func connect(address string) (*client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", address, err)
 	}
-	client := &client{address: address, connection: connection, kv: kvpb.NewKVClient(connection)}
+	client := &client{
+		address: address, connection: connection, kv: kvpb.NewKVClient(connection),
+		writeResults: make(chan error, maxPendingWrites),
+	}
+	client.commands = query.NewClientEngine(&client.noWriteResponse)
 
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -43,6 +55,39 @@ func connect(address string) (*client, error) {
 }
 
 func (client *client) Execute(line string) (string, error) {
+	if client.noWriteResponse && client.commands.IsWrite(line) {
+		if client.pendingWrites == cap(client.writeResults) {
+			client.writeError = errors.Join(client.writeError, <-client.writeResults)
+			client.pendingWrites--
+		}
+		client.pendingWrites++
+		go func() {
+			_, err := client.execute(line)
+			client.writeResults <- err
+		}()
+		return "", nil
+	}
+
+	pendingError := client.waitWrites()
+	output, handled, err := client.commands.ExecuteConfiguration(line)
+	if handled {
+		return output, errors.Join(pendingError, err)
+	}
+	output, err = client.execute(line)
+	return output, errors.Join(pendingError, err)
+}
+
+func (client *client) waitWrites() error {
+	for client.pendingWrites > 0 {
+		client.writeError = errors.Join(client.writeError, <-client.writeResults)
+		client.pendingWrites--
+	}
+	err := client.writeError
+	client.writeError = nil
+	return err
+}
+
+func (client *client) execute(line string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	resp, err := client.kv.Execute(ctx, &kvpb.ExecuteRequest{Line: line})
@@ -60,5 +105,5 @@ func (client *client) Prompt() string {
 }
 
 func (client *client) Close() error {
-	return client.connection.Close()
+	return errors.Join(client.waitWrites(), client.connection.Close())
 }

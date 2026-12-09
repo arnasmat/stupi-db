@@ -17,6 +17,8 @@ type command struct {
 	name          string
 	argsCount     int
 	documentation string
+	write         bool
+	configuration bool
 	query         handler
 }
 
@@ -60,6 +62,7 @@ func queryHelp(_ Storage, _ []string) (string, error) {
 
 func confGetCommand(configuration config.Manager) command {
 	return command{
+		configuration: true,
 		name:          "CONFGET",
 		argsCount:     1,
 		documentation: "CONFGET <setting>",
@@ -85,6 +88,7 @@ func confGetCommand(configuration config.Manager) command {
 
 func confSetCommand(configuration config.Manager) command {
 	return command{
+		configuration: true,
 		name:          "CONFSET",
 		argsCount:     2,
 		documentation: "CONFSET <setting> <value>",
@@ -103,6 +107,7 @@ func confSetCommand(configuration config.Manager) command {
 
 func confListCommand(configuration config.Manager) command {
 	return command{
+		configuration: true,
 		name:          "CONFLIST",
 		argsCount:     0,
 		documentation: "CONFLIST",
@@ -144,7 +149,7 @@ func queryGet(storage Storage, args []string) (string, error) {
 }
 
 func putCommand() command {
-	return command{name: "PUT", argsCount: 2, documentation: "PUT <key> <value>", query: queryPut}
+	return command{name: "PUT", argsCount: 2, documentation: "PUT <key> <value>", write: true, query: queryPut}
 }
 
 func queryPut(storage Storage, args []string) (string, error) {
@@ -159,7 +164,7 @@ func queryPut(storage Storage, args []string) (string, error) {
 }
 
 func deleteCommand() command {
-	return command{name: "DEL", argsCount: 1, documentation: "DEL <key>", query: queryDelete}
+	return command{name: "DEL", argsCount: 1, documentation: "DEL <key>", write: true, query: queryDelete}
 }
 
 func queryDelete(storage Storage, args []string) (string, error) {
