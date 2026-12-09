@@ -19,7 +19,7 @@ const statusPollInterval = 100 * time.Millisecond
 func main() {
 	var cfg server.Config
 	flag.StringVar(&cfg.Dir, "dir", "stupi.db", "data directory, created on first start")
-	flag.StringVar(&cfg.Listen, "listen", "localhost:5001", "address to accept connections on; use 0.0.0.0:<port> or a VPN address to accept other machines")
+	flag.StringVar(&cfg.Listen, "listen", "localhost:6969", "address to accept connections on; use 0.0.0.0:<port> or a VPN address to accept other machines")
 	flag.StringVar(&cfg.Advertise, "advertise", "", "address other nodes and clients use to reach this node (default: the listen address)")
 	flag.Func("page-size", "page size in bytes when creating a new database; a power of 2, at least 2048 (default: PAGESIZE from stupi.conf, or 8192)", func(value string) error {
 		pageSize, err := config.ParsePageSize(value)

@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	address := flag.String("connect", "localhost:5001", "address of any node of the cluster")
+	address := flag.String("connect", "localhost:6969", "address of any node of the cluster")
 	flag.Parse()
 
 	if err := runCLI(os.Stdin, os.Stdout, *address); err != nil {
