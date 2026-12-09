@@ -87,17 +87,17 @@ func PageSize() (uint32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", PageSizeName, err)
 	}
-	return parsePageSize(value)
+	return ParsePageSize(value)
 }
 
 func setPageSize(value string) error {
-	if _, err := parsePageSize(value); err != nil {
+	if _, err := ParsePageSize(value); err != nil {
 		return err
 	}
 	return setSetting(PageSizeName, value)
 }
 
-func parsePageSize(value string) (uint32, error) {
+func ParsePageSize(value string) (uint32, error) {
 	parsed, err := strconv.ParseUint(value, 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("%s must be an integer: %w", PageSizeName, err)

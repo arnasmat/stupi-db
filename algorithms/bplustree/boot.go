@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 )
 
 const (
@@ -45,7 +47,21 @@ func (t *BpTree) writeBoot() error {
 		return err
 	}
 
-	return os.Rename(tmpFile, bootFile)
+	if err := os.Rename(tmpFile, bootFile); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(bootFile))
+}
+
+func syncDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 var (

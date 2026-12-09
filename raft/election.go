@@ -11,15 +11,18 @@ import (
 const (
 	nobody = 0
 
-	heartbeatTicks   = 5
-	minElectionTicks = 15
-	maxElectionTicks = 30
+	heartbeatTicks   = 10
+	minElectionTicks = 100
+	maxElectionTicks = 200
 )
 
 func (node *Node) HandleRequestVote(req RequestVoteRequest) RequestVoteResponse {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
+	if req.PreVote {
+		return node.voteReply(node.wouldVoteFor(req))
+	}
 	node.adoptNewerTerm(req.Term)
 	if req.Term != node.currentTerm || !node.canVoteFor(req) {
 		return node.voteReply(false)
@@ -42,6 +45,17 @@ func (node *Node) canVoteFor(req RequestVoteRequest) bool {
 	return node.isLogUpToDate(req.LastLogIndex, req.LastLogTerm)
 }
 
+func (node *Node) wouldVoteFor(req RequestVoteRequest) bool {
+	if req.Term <= node.currentTerm || node.role == leader || node.hasRecentLeader() {
+		return false
+	}
+	return node.isLogUpToDate(req.LastLogIndex, req.LastLogTerm)
+}
+
+func (node *Node) hasRecentLeader() bool {
+	return node.leaderID != nobody && node.ticksSinceHeard < minElectionTicks
+}
+
 func (node *Node) isLogUpToDate(lastIndex, lastTerm uint64) bool {
 	ownLastTerm, _ := node.termAt(node.lastIndex())
 	if lastTerm != ownLastTerm {
@@ -54,10 +68,38 @@ func (node *Node) voteReply(granted bool) RequestVoteResponse {
 	return RequestVoteResponse{Term: node.currentTerm, VoteGranted: granted}
 }
 
-func (node *Node) Campaign() error {
-	node.mu.Lock()
-	defer node.mu.Unlock()
-	if node.role == leader {
+func (node *Node) startPreVote() error {
+	node.resetElectionTimer()
+	if !node.isMember() {
+		return nil
+	}
+	node.leaderID = nobody
+
+	term := node.currentTerm
+	lastLogTerm, _ := node.termAt(node.lastIndex())
+	req := RequestVoteRequest{Term: term + 1, CandidateID: node.id, LastLogIndex: node.lastIndex(), LastLogTerm: lastLogTerm, PreVote: true}
+
+	votes := 1
+	for _, peerID := range node.peers() {
+		if node.isMajority(votes) {
+			break
+		}
+
+		node.mu.Unlock()
+		resp, err := node.transport.RequestVote(peerID, req)
+		node.mu.Lock()
+
+		if err == nil {
+			node.adoptNewerTerm(resp.Term)
+		}
+		if node.currentTerm != term || node.leaderID != nobody {
+			return nil
+		}
+		if err == nil && resp.VoteGranted {
+			votes++
+		}
+	}
+	if !node.isMajority(votes) {
 		return nil
 	}
 	return node.startElection()
@@ -65,6 +107,9 @@ func (node *Node) Campaign() error {
 
 func (node *Node) startElection() error {
 	node.resetElectionTimer()
+	if !node.isMember() {
+		return nil
+	}
 	if err := node.saveTermAndVote(node.currentTerm+1, node.id); err != nil {
 		return err
 	}
@@ -77,7 +122,7 @@ func (node *Node) startElection() error {
 	req := RequestVoteRequest{Term: term, CandidateID: node.id, LastLogIndex: lastIndex, LastLogTerm: lastLogTerm}
 
 	votes := 1
-	for _, peerID := range node.peerIDs {
+	for _, peerID := range node.peers() {
 		if node.isMajority(votes) {
 			break
 		}
@@ -104,6 +149,9 @@ func (node *Node) startElection() error {
 
 func (node *Node) winElection() error {
 	node.becomeLeader()
+	if node.lastIndex() == 0 && len(node.members) == 1 {
+		return nil
+	}
 	noop := wal.Entry{Index: node.lastIndex() + 1, Term: node.currentTerm, Type: wal.EntryNoop}
 	if err := node.logStore.Append(noop); err != nil {
 		return fmt.Errorf("raft: store no-op entry: %w", err)

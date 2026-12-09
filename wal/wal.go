@@ -117,7 +117,7 @@ func Open(path string) (w *WAL, entries []Entry, err error) {
 	return w, entries, nil
 }
 
-func (w *WAL) Append(e Entry) error {
+func (w *WAL) Append(entries ...Entry) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -128,13 +128,24 @@ func (w *WAL) Append(e Entry) error {
 	if w.err != nil {
 		return w.err
 	}
-
-	if e.Index != w.lastIndex+1 {
-		return fmt.Errorf("wal: index %d, want %d: %w", e.Index, w.lastIndex+1, ErrOutOfOrder)
+	if len(entries) == 0 {
+		return nil
 	}
-	buf, err := appendEntry(w.buf[:0], e)
-	if err != nil {
-		return err
+
+	buf := w.buf[:0]
+	starts := make([]int64, 0, len(entries))
+	next := w.lastIndex + 1
+	for _, e := range entries {
+		if e.Index != next {
+			return fmt.Errorf("wal: index %d, want %d: %w", e.Index, next, ErrOutOfOrder)
+		}
+		starts = append(starts, w.end+int64(len(buf)))
+		var err error
+		buf, err = appendEntry(buf, e)
+		if err != nil {
+			return err
+		}
+		next++
 	}
 	w.buf = buf
 	if _, err := w.f.Write(buf); err != nil {
@@ -145,9 +156,9 @@ func (w *WAL) Append(e Entry) error {
 		w.err = fmt.Errorf("wal: sync: %w", err)
 		return w.err
 	}
-	w.recordStarts = append(w.recordStarts, w.end)
+	w.recordStarts = append(w.recordStarts, starts...)
 	w.end += int64(len(buf))
-	w.lastIndex = e.Index
+	w.lastIndex = next - 1
 	return nil
 }
 

@@ -29,6 +29,9 @@ func commands(configuration config.Manager) map[string]command {
 		traverseCommand(),
 		continueCommand(),
 		leaderCommand(),
+		addNodeCommand(),
+		removeNodeCommand(),
+		nodesCommand(),
 		helpCommand(),
 		confSetCommand(configuration),
 		confGetCommand(configuration),
@@ -236,6 +239,68 @@ func queryLeader(storage Storage, args []string) (string, error) {
 		return "", fmt.Errorf("leader: %w", err)
 	}
 	return fmt.Sprintf("node %d is the leader", nodeID), nil
+}
+
+func addNodeCommand() command {
+	return command{name: "ADDNODE", argsCount: 1, documentation: "ADDNODE <address>", query: queryAddNode}
+}
+
+func queryAddNode(storage Storage, args []string) (string, error) {
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("addnode: this storage is not a cluster")
+	}
+	nodeID, err := manager.AddNode(args[0])
+	if err != nil {
+		return "", fmt.Errorf("addnode: %w", err)
+	}
+	return fmt.Sprintf("node %d added as a learner, it gets a vote once it has caught up (see NODES)", nodeID), nil
+}
+
+func removeNodeCommand() command {
+	return command{name: "REMOVENODE", argsCount: 1, documentation: "REMOVENODE <node>", query: queryRemoveNode}
+}
+
+func queryRemoveNode(storage Storage, args []string) (string, error) {
+	nodeID, err := strconv.Atoi(args[0])
+	if err != nil {
+		return "", fmt.Errorf("removenode: node must be a number, got %q", args[0])
+	}
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("removenode: this storage is not a cluster")
+	}
+	if err := manager.RemoveNode(nodeID); err != nil {
+		return "", fmt.Errorf("removenode: %w", err)
+	}
+	return fmt.Sprintf("node %d removed", nodeID), nil
+}
+
+func nodesCommand() command {
+	return command{name: "NODES", argsCount: 0, documentation: "NODES", query: queryNodes}
+}
+
+func queryNodes(storage Storage, _ []string) (string, error) {
+	manager, ok := storage.(clusterManager)
+	if !ok {
+		return "", errors.New("nodes: this storage is not a cluster")
+	}
+	var output strings.Builder
+	for _, node := range manager.Nodes() {
+		role := "follower"
+		switch {
+		case node.IsLeader:
+			role = "leader"
+		case node.IsLearner:
+			role = "learner"
+		}
+		fmt.Fprintf(&output, "%d %s %s", node.ID, node.Address, role)
+		if node.IsSelf {
+			output.WriteString(" (this node)")
+		}
+		output.WriteString("\n")
+	}
+	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
 func formatEntries(entries []bplustree.Entry) string {

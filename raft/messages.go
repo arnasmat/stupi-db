@@ -22,6 +22,7 @@ type RequestVoteRequest struct {
 	CandidateID  int
 	LastLogIndex uint64
 	LastLogTerm  uint64
+	PreVote      bool
 }
 
 type RequestVoteResponse struct {
@@ -32,4 +33,13 @@ type RequestVoteResponse struct {
 type TimeoutNowRequest struct {
 	Term     uint64
 	LeaderID int
+}
+
+type JoinRequest struct {
+	Term     uint64
+	LeaderID int
+}
+
+type JoinResponse struct {
+	NodeID int
 }

@@ -4,153 +4,130 @@ package main
 
 import (
 	"bytes"
-	"errors"
-	"os"
-	"path/filepath"
+	"net"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/arnasmat/stupi-db/server"
 )
 
-func TestCLICreatesOnlyWithConfirmation(t *testing.T) {
-	for _, answer := range []string{"n\n", "\n", "", "maybe\n"} {
-		t.Run(answer, func(t *testing.T) {
-			directory := filepath.Join(t.TempDir(), "database")
-			var output bytes.Buffer
-			if err := runCLI(strings.NewReader(answer), &output, directory); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(output.String(), "Create it? [y/N]") {
-				t.Fatalf("missing confirmation prompt: %q", output.String())
-			}
-			if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("database created without confirmation: %v", err)
-			}
-		})
+func startNode(t *testing.T) *server.Server {
+	t.Helper()
+	node, err := server.Start(server.Config{Dir: t.TempDir(), Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	return node
+}
+
+func waitForLeader(t *testing.T, node *server.Server) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !node.Node().Status().IsLeader {
+		if time.Now().After(deadline) {
+			t.Fatal("node did not become leader")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-func TestCLICommandsAndPersistence(t *testing.T) {
-	t.Chdir(t.TempDir())
-	directory := filepath.Join(t.TempDir(), "database")
-	var output bytes.Buffer
-	if err := runCLI(strings.NewReader("yes\nCREATE\nPUT a first\nPUT b second\nquit\n"), &output, directory); err != nil {
-		t.Fatal(err)
+func waitForMember(t *testing.T, leader, node *server.Server) {
+	t.Helper()
+	id := node.Node().Status().ID
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, isMember := leader.Node().Members()[id]; isMember {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node %d was never promoted from learner to member", id)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(output.String(), "Create it? [y/N]") {
-		t.Fatalf("missing confirmation prompt: %q", output.String())
-	}
+}
 
-	// Reads go to any replica and followers apply a write only on the next heartbeat,
-	// so read in a new session: the final heartbeat on quit brings every replica up to date.
-	output.Reset()
-	input := "GETRANGE a b\nTRAVERSE \"\" 1\nCONTINUE \"Cursor(1;1;a)\"\nquit\n"
-	if err := runCLI(strings.NewReader(input), &output, directory); err != nil {
-		t.Fatal(err)
+func runLines(t *testing.T, address string, lines ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := runCLI(strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, address); err != nil {
+		t.Fatalf("runCLI: %v\noutput: %s", err, out.String())
 	}
-	if info, err := os.Stat(filepath.Join(directory, "node1", "tree.db")); err != nil || info.Size() != 8192 {
-		t.Fatalf("default page size = (%v, %v), want 8192 bytes", info, err)
-	}
-	for _, want := range []string{
-		"\"a\" = \"first\"\n\"b\" = \"second\"\nCount: 2",
-		"HasMore: true\nCursor: \"Cursor(1;1;a)\"",
-		"HasMore: false\nCursor: \"Cursor(1;1;b)\"",
-	} {
-		if !strings.Contains(output.String(), want) {
-			t.Fatalf("output %q missing %q", output.String(), want)
+	return out.String()
+}
+
+func TestCLIRunsCommandsOnANode(t *testing.T) {
+	node := startNode(t)
+	waitForLeader(t, node)
+
+	output := runLines(t, node.Address(), "PUT a 1", "GET a", "GET missing")
+
+	for _, want := range []string{"OK", `"1"`, "NOT FOUND"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output missing %q:\n%s", want, output)
 		}
 	}
-	output.Reset()
-	if err := runCLI(strings.NewReader("GET a\nquit\n"), &output, directory); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(output.String(), "Create it?") || !strings.Contains(output.String(), "\"first\"") {
-		t.Fatalf("reopened database output = %q", output.String())
+}
+
+func TestCLIPromptShowsTheNode(t *testing.T) {
+	node := startNode(t)
+
+	output := runLines(t, node.Address(), "exit")
+
+	if !strings.HasPrefix(output, node.Address()+"> ") {
+		t.Fatalf("output = %q, want the prompt to name %s", output, node.Address())
 	}
 }
 
-func TestCLICreatesDatabaseWithConfiguredPageSize(t *testing.T) {
-	t.Chdir(t.TempDir())
-	directory := filepath.Join(t.TempDir(), "database")
-	var output bytes.Buffer
-	input := "yes\nCONFLIST\nCONFSET pagesize 16384\nCONFGET pagesize\nCREATE\nCONFGET PAGESIZE\nquit\n"
-	if err := runCLI(strings.NewReader(input), &output, directory); err != nil {
+func TestCLIFailsClearlyWhenNothingListens(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "PAGESIZE=8192") || !strings.Contains(output.String(), "16384") {
-		t.Fatalf("pre-create config output = %q", output.String())
-	}
-	for _, node := range []string{"node1", "node2", "node3"} {
-		info, err := os.Stat(filepath.Join(directory, node, "tree.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Size() != 16384 {
-			t.Fatalf("%s page size = %d, want 16384", node, info.Size())
-		}
-	}
+	address := listener.Addr().String()
+	_ = listener.Close()
 
-	// Runtime reads must use boot metadata, not config intended for the next DB.
-	if err := os.WriteFile("stupi.conf", []byte("PAGESIZE=32768\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	output.Reset()
-	if err := runCLI(strings.NewReader("CONFGET pagesize\nCONFLIST\nCONFSET pagesize 8192\nquit\n"), &output, directory); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := output.String(), "db> 16384\ndb> NO SETTINGS FOR THIS STAGE\ndb> NOT FOUND\ndb> "; got != want {
-		t.Fatalf("reopened config output = %q, want %q", got, want)
+	err = runCLI(strings.NewReader(""), &bytes.Buffer{}, address)
+
+	if err == nil || !strings.Contains(err.Error(), "cannot connect to "+address) {
+		t.Fatalf("err = %v, want a cannot-connect error naming %s", err, address)
 	}
 }
 
-func TestCLICancelsBeforeCreation(t *testing.T) {
-	for _, input := range []string{"yes\nCANCEL\n", "yes\n", "yes\nCONFSET PAGESIZE 16384\nCANCEL\n"} {
-		t.Run(input, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			directory := filepath.Join(t.TempDir(), "database")
-			var output bytes.Buffer
-			if err := runCLI(strings.NewReader(input), &output, directory); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(output.String(), "create> ") {
-				t.Fatalf("missing pre-create prompt: %q", output.String())
-			}
-			if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("database created after cancellation/EOF: %v", err)
-			}
-		})
+func TestCLIBuildsAClusterAndWritesThroughAFollower(t *testing.T) {
+	first, second, third := startNode(t), startNode(t), startNode(t)
+	waitForLeader(t, first)
+
+	output := ""
+	for _, node := range []*server.Server{second, third} {
+		output += runLines(t, first.Address(), "ADDNODE "+node.Address())
+		waitForMember(t, first, node)
+	}
+	output += runLines(t, first.Address(), "NODES")
+	if strings.Count(output, "added") != 2 || strings.Count(output, "follower") != 2 {
+		t.Fatalf("building the cluster printed:\n%s", output)
+	}
+
+	output = runLines(t, third.Address(), "PUT a 1", "GET a")
+
+	if !strings.Contains(output, "OK") {
+		t.Fatalf("write through a follower printed:\n%s\nwant OK", output)
+	}
+	if strings.Contains(output, first.Address()) {
+		t.Fatalf("output:\n%s\nwant the CLI to stay on the follower it connected to", output)
 	}
 }
 
-func TestCLIRejectsInvalidConfiguredPageSizeBeforeCreatingDatabase(t *testing.T) {
-	t.Chdir(t.TempDir())
-	if err := os.WriteFile("stupi.conf", []byte("PAGESIZE=3000\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func TestCLIRefusesToAddANodeWithData(t *testing.T) {
+	first, second := startNode(t), startNode(t)
+	waitForLeader(t, first)
+	waitForLeader(t, second)
+	runLines(t, second.Address(), "PUT own data")
 
-	directory := filepath.Join(t.TempDir(), "database")
-	var output bytes.Buffer
-	if err := runCLI(strings.NewReader("yes\nCREATE\n"), &output, directory); err == nil {
-		t.Fatal("expected invalid configured page size to fail")
-	}
-	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("database directory exists after invalid config: %v", err)
-	}
-}
+	output := runLines(t, first.Address(), "ADDNODE "+second.Address())
 
-func TestCLIDoesNotReplaceInvalidDatabasePath(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "database")
-	if err := os.WriteFile(directory, []byte("not a database directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var output bytes.Buffer
-	if err := runCLI(strings.NewReader("yes\n"), &output, directory); err == nil {
-		t.Fatal("expected error for non-directory path")
-	}
-	if strings.Contains(output.String(), "Create it?") {
-		t.Fatal("prompted to create over invalid path")
-	}
-	content, err := os.ReadFile(directory)
-	if err != nil || string(content) != "not a database directory" {
-		t.Fatalf("existing file changed: (%q, %v)", content, err)
+	if !strings.Contains(output, "already has data") {
+		t.Fatalf("output:\n%s\nwant an error that the node already has data", output)
 	}
 }

@@ -3,12 +3,15 @@
 package query
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/bplustreestore"
@@ -35,14 +38,37 @@ func newCommandTestEngine(t *testing.T) (*Engine, *bplustreestore.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	replica, err := replicated.NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	replica, err := replicated.NewReplica(1, "", nil, store, log, raft.NewFileStateStore(filepath.Join(dir, "raft-state.json")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := replica.Node().Campaign(); err != nil {
+	if _, err := tickUntilLeader(replica.Node()); err != nil {
 		t.Fatal(err)
 	}
 	return NewEngine(replica), store
+}
+
+func tickUntilLeader(nodes ...*raft.Node) (*raft.Node, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	defer func() {
+		cancel()
+		running.Wait()
+	}()
+	ticks := make([]chan time.Time, len(nodes))
+	for i, node := range nodes {
+		ticks[i] = make(chan time.Time)
+		running.Go(func() { node.Run(ctx, ticks[i]) })
+	}
+	for range 1000 {
+		for i, node := range nodes {
+			if node.Status().IsLeader {
+				return node, nil
+			}
+			ticks[i] <- time.Time{}
+		}
+	}
+	return nil, errors.New("no node became leader")
 }
 
 func executeCommand(t *testing.T, engine *Engine, line string) string {

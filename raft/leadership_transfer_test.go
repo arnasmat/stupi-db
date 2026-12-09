@@ -12,7 +12,7 @@ import (
 
 func mustCampaign(t *testing.T, node *Node) {
 	t.Helper()
-	if err := node.Campaign(); err != nil {
+	if err := campaign(node); err != nil {
 		t.Fatal(err)
 	}
 	if !node.Status().IsLeader {
@@ -122,11 +122,11 @@ func (transport *proposesDuringTransferTransport) TimeoutNow(peerID int, req Tim
 func TestLeaderRefusesWritesDuringTransfer(t *testing.T) {
 	memory := NewMemoryTransport()
 	proposing := &proposesDuringTransferTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2, 3}, proposing, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", proposing, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
 	proposing.leader = leader
 	memory.Register(leader)
-	for id, peers := range map[int][]int{2: {1, 3}, 3: {1, 2}} {
-		memory.Register(mustNode(NewNode(id, peers, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0)))
+	for _, id := range []int{2, 3} {
+		memory.Register(mustNode(NewNode(id, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
 	}
 	mustCampaign(t, leader)
 
@@ -171,10 +171,10 @@ func (transport *ignoresTimeoutNowTransport) TimeoutNow(int, TimeoutNowRequest) 
 
 func TestTransferFailsWhenTheTargetDoesNotTakeOver(t *testing.T) {
 	memory := NewMemoryTransport()
-	leader := mustNode(NewNode(1, []int{2, 3}, &ignoresTimeoutNowTransport{inner: memory}, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", &ignoresTimeoutNowTransport{inner: memory}, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
 	memory.Register(leader)
-	for id, peers := range map[int][]int{2: {1, 3}, 3: {1, 2}} {
-		memory.Register(mustNode(NewNode(id, peers, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0)))
+	for _, id := range []int{2, 3} {
+		memory.Register(mustNode(NewNode(id, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
 	}
 	mustCampaign(t, leader)
 
@@ -187,4 +187,52 @@ func TestTransferFailsWhenTheTargetDoesNotTakeOver(t *testing.T) {
 		t.Fatal("leader stepped down although nobody took over")
 	}
 	mustPropose(t, leader, "a")
+}
+
+type losesTimeoutNowReply struct {
+	*MemoryTransport
+}
+
+func (transport losesTimeoutNowReply) TimeoutNow(peerID int, req TimeoutNowRequest) error {
+	if err := transport.MemoryTransport.TimeoutNow(peerID, req); err != nil {
+		return err
+	}
+	return ErrUnreachable
+}
+
+func TestTransferSucceedsWhenTheReplyIsLostAfterTheTargetTookOver(t *testing.T) {
+	memory := NewMemoryTransport()
+	leader := mustNode(NewNode(1, "", losesTimeoutNowReply{memory}, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
+	memory.Register(leader)
+	for _, id := range []int{2, 3} {
+		memory.Register(mustNode(NewNode(id, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
+	}
+	mustCampaign(t, leader)
+
+	if err := leader.TransferLeadership(2); err != nil {
+		t.Fatalf("node 2 took over but the transfer reported %v", err)
+	}
+	if leader.Status().LeaderID != 2 {
+		t.Fatalf("old leader follows node %d, want 2", leader.Status().LeaderID)
+	}
+}
+
+func TestTransferFailsWhenTheTargetWinsButNeverReachesTheOldLeader(t *testing.T) {
+	memory := NewMemoryTransport()
+	leader := mustNode(NewNode(1, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0))
+	memory.Register(leader)
+	targetTransport := &dropsAppends{MemoryTransport: memory}
+	memory.Register(mustNode(NewNode(2, "", targetTransport, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
+	memory.Register(mustNode(NewNode(3, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2, 3), 0)))
+	mustCampaign(t, leader)
+	targetTransport.dropping.Store(true)
+
+	err := leader.TransferLeadership(2)
+
+	if !errors.Is(err, ErrTransferFailed) {
+		t.Fatalf("err = %v, want ErrTransferFailed because node 1 never heard from node 2 as leader", err)
+	}
+	if leader.Status().IsLeader {
+		t.Fatal("node 1 still leads although node 2 started a newer term")
+	}
 }

@@ -4,10 +4,13 @@ package replicated
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/bplustreestore"
@@ -15,10 +18,23 @@ import (
 	"github.com/arnasmat/stupi-db/wal"
 )
 
+type localTransport map[int]*raft.Node
+
+func (nodes localTransport) AppendEntries(peerID int, req raft.AppendEntriesRequest) (raft.AppendEntriesResponse, error) {
+	return nodes[peerID].HandleAppendEntries(req), nil
+}
+
+func (nodes localTransport) RequestVote(peerID int, req raft.RequestVoteRequest) (raft.RequestVoteResponse, error) {
+	return nodes[peerID].HandleRequestVote(req), nil
+}
+
+func (nodes localTransport) TimeoutNow(peerID int, req raft.TimeoutNowRequest) error {
+	return nodes[peerID].HandleTimeoutNow(req)
+}
+
 func newTestReplicas(t *testing.T) []*Replica {
 	t.Helper()
-	transport := raft.NewMemoryTransport()
-	peers := map[int][]int{1: {2, 3}, 2: {1, 3}, 3: {1, 2}}
+	transport := localTransport{}
 	replicas := make([]*Replica, 0, 3)
 	for id := 1; id <= 3; id++ {
 		dir := t.TempDir()
@@ -32,17 +48,44 @@ func newTestReplicas(t *testing.T) []*Replica {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		replica, err := NewReplica(id, peers[id], transport, store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+		state := raft.NewFileStateStore(filepath.Join(dir, "raft-state.json"))
+		if err := state.Save(raft.State{Members: map[int]string{1: "", 2: "", 3: ""}}); err != nil {
+			t.Fatal(err)
+		}
+		replica, err := NewReplica(id, "", transport, store, log, state)
 		if err != nil {
 			t.Fatal(err)
 		}
-		transport.Register(replica.Node())
+		transport[id] = replica.Node()
 		replicas = append(replicas, replica)
 	}
-	if err := replicas[0].Node().Campaign(); err != nil {
+	if _, err := tickUntilLeader(replicas[0].Node()); err != nil {
 		t.Fatal(err)
 	}
 	return replicas
+}
+
+func tickUntilLeader(nodes ...*raft.Node) (*raft.Node, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	defer func() {
+		cancel()
+		running.Wait()
+	}()
+	ticks := make([]chan time.Time, len(nodes))
+	for i, node := range nodes {
+		ticks[i] = make(chan time.Time)
+		running.Go(func() { node.Run(ctx, ticks[i]) })
+	}
+	for range 1000 {
+		for i, node := range nodes {
+			if node.Status().IsLeader {
+				return node, nil
+			}
+			ticks[i] <- time.Time{}
+		}
+	}
+	return nil, errors.New("no node became leader")
 }
 
 func wantValue(t *testing.T, replica *Replica, key, want string) {
@@ -160,13 +203,13 @@ func singleNode(t *testing.T, dir string, create bool) (*Replica, *bplustreestor
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	replica, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db")))
+	replica, err := NewReplica(1, "", nil, store, log, raft.NewFileStateStore(filepath.Join(dir, "raft-state.json")))
 	if err != nil {
 		_ = store.Close()
 		_ = log.Close()
 		t.Fatal(err)
 	}
-	if err := replica.Node().Campaign(); err != nil {
+	if _, err := tickUntilLeader(replica.Node()); err != nil {
 		_ = store.Close()
 		_ = log.Close()
 		t.Fatal(err)
@@ -235,7 +278,7 @@ func TestNewReplicaRefusesTreeAheadOfLog(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	if _, err := NewReplica(1, nil, raft.NewMemoryTransport(), store, log, raft.NewFileTermStore(filepath.Join(dir, "term.db"))); err == nil {
+	if _, err := NewReplica(1, "", nil, store, log, raft.NewFileStateStore(filepath.Join(dir, "raft-state.json"))); err == nil {
 		t.Fatal("NewReplica started with a tree ahead of an empty WAL")
 	}
 }

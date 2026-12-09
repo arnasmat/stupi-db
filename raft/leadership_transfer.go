@@ -3,10 +3,9 @@ package raft
 import (
 	"errors"
 	"fmt"
-	"slices"
 )
 
-var ErrTransferFailed = errors.New("raft: leadership transfer failed, the current leader stays")
+var ErrTransferFailed = errors.New("raft: leadership transfer failed")
 
 func (node *Node) TransferLeadership(targetID int) error {
 	node.mu.Lock()
@@ -18,7 +17,7 @@ func (node *Node) TransferLeadership(targetID int) error {
 	if targetID == node.id {
 		return nil
 	}
-	if !slices.Contains(node.peerIDs, targetID) {
+	if _, isMember := node.members[targetID]; !isMember {
 		return fmt.Errorf("%w: unknown node %d", ErrTransferFailed, targetID)
 	}
 	if node.transferringTo != nobody {
@@ -42,13 +41,13 @@ func (node *Node) TransferLeadership(targetID int) error {
 	err := node.transport.TimeoutNow(targetID, req)
 	node.mu.Lock()
 
+	if node.leaderID == targetID {
+		return nil
+	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrTransferFailed, err)
+		return fmt.Errorf("%w: %w, check NODES to see who leads now", ErrTransferFailed, err)
 	}
-	if node.role == leader && node.currentTerm == term {
-		return fmt.Errorf("%w: node %d did not start an election", ErrTransferFailed, targetID)
-	}
-	return nil
+	return fmt.Errorf("%w: node %d did not take over, check NODES to see who leads now", ErrTransferFailed, targetID)
 }
 
 func (node *Node) HandleTimeoutNow(req TimeoutNowRequest) error {

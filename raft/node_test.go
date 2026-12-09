@@ -53,11 +53,11 @@ func (store *fakeLogStore) Entries() ([]wal.Entry, error) {
 	return slices.Clone(store.entries), nil
 }
 
-func (store *fakeLogStore) Append(entry wal.Entry) error {
+func (store *fakeLogStore) Append(entries ...wal.Entry) error {
 	if store.failWith != nil {
 		return store.failWith
 	}
-	store.entries = append(store.entries, entry)
+	store.entries = append(store.entries, entries...)
 	return nil
 }
 
@@ -69,26 +69,37 @@ func (store *fakeLogStore) TruncateAfter(index uint64) error {
 	return nil
 }
 
-type fakeTermStore struct {
-	term     uint64
-	votedFor int
+type fakeStateStore struct {
+	state    State
 	saves    int
 	failWith error
 }
 
-func newFakeTermStore() *fakeTermStore {
-	return &fakeTermStore{}
+func newFakeStateStore() *fakeStateStore {
+	return &fakeStateStore{}
 }
 
-func (store *fakeTermStore) Load() (uint64, int, error) {
-	return store.term, store.votedFor, nil
+func members(ids ...int) map[int]string {
+	members := make(map[int]string, len(ids))
+	for _, id := range ids {
+		members[id] = ""
+	}
+	return members
 }
 
-func (store *fakeTermStore) Save(term uint64, votedFor int) error {
+func clusterStateStore(ids ...int) *fakeStateStore {
+	return &fakeStateStore{state: State{Members: members(ids...)}}
+}
+
+func (store *fakeStateStore) Load() (State, error) {
+	return store.state, nil
+}
+
+func (store *fakeStateStore) Save(state State) error {
 	if store.failWith != nil {
 		return store.failWith
 	}
-	store.term, store.votedFor = term, votedFor
+	store.state = state
 	store.saves++
 	return nil
 }
@@ -113,7 +124,7 @@ type testCluster struct {
 	nodes     map[int]*Node
 	machines  map[int]*fakeStateMachine
 	stores    map[int]*fakeLogStore
-	terms     map[int]*fakeTermStore
+	terms     map[int]*fakeStateStore
 }
 
 func newTestCluster(size int) *testCluster {
@@ -122,26 +133,24 @@ func newTestCluster(size int) *testCluster {
 		nodes:     make(map[int]*Node),
 		machines:  make(map[int]*fakeStateMachine),
 		stores:    make(map[int]*fakeLogStore),
-		terms:     make(map[int]*fakeTermStore),
+		terms:     make(map[int]*fakeStateStore),
 	}
+	ids := make([]int, 0, size)
 	for id := 1; id <= size; id++ {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
 		cluster.machines[id] = newFakeStateMachine()
 		cluster.stores[id] = newFakeLogStore()
-		cluster.terms[id] = newFakeTermStore()
-		cluster.startNode(id, size)
+		cluster.terms[id] = clusterStateStore(ids...)
+		cluster.startNode(id)
 	}
 	return cluster
 }
 
-func (cluster *testCluster) startNode(id, size int) *Node {
-	var peerIDs []int
-	for peerID := 1; peerID <= size; peerID++ {
-		if peerID != id {
-			peerIDs = append(peerIDs, peerID)
-		}
-	}
+func (cluster *testCluster) startNode(id int) *Node {
 	store := cluster.stores[id]
-	node := mustNode(NewNode(id, peerIDs, cluster.transport, cluster.machines[id], store, cluster.terms[id], 0))
+	node := mustNode(NewNode(id, "", cluster.transport, cluster.machines[id], store, cluster.terms[id], 0))
 	cluster.transport.Register(node)
 	cluster.nodes[id] = node
 	return node
@@ -386,8 +395,8 @@ func (transport *countingTransport) TimeoutNow(peerID int, req TimeoutNowRequest
 func TestFarBehindFollowerCatchesUpInTwoMessages(t *testing.T) {
 	memory := NewMemoryTransport()
 	counter := &countingTransport{inner: memory}
-	leader := mustNode(NewNode(1, []int{2}, counter, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
-	follower := mustNode(NewNode(2, []int{1}, memory, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+	leader := mustNode(NewNode(1, "", counter, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2), 0))
+	follower := mustNode(NewNode(2, "", memory, newFakeStateMachine(), newFakeLogStore(), clusterStateStore(1, 2), 0))
 	memory.Register(leader)
 	memory.Register(follower)
 
@@ -492,7 +501,7 @@ func TestHandleAppendEntries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			node := mustNode(NewNode(1, nil, nil, newFakeStateMachine(), newFakeLogStore(), newFakeTermStore(), 0))
+			node := mustNode(NewNode(1, "", nil, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
 			node.currentTerm = tt.nodeTerm
 			node.log = tt.nodeLog
 			node.commitIndex = tt.nodeCommit
