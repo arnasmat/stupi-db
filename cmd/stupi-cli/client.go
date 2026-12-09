@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -15,9 +16,8 @@ import (
 )
 
 const (
-	connectTimeout   = 2 * time.Second
-	commandTimeout   = time.Minute
-	maxPendingWrites = 64
+	connectTimeout = 2 * time.Second
+	commandTimeout = time.Minute
 )
 
 type client struct {
@@ -27,8 +27,8 @@ type client struct {
 	commands   *query.Engine
 
 	noWriteResponse bool
-	pendingWrites   int
-	writeResults    chan error
+	pendingWrites   sync.WaitGroup
+	writeErrors     sync.Mutex
 	writeError      error
 }
 
@@ -37,10 +37,7 @@ func connect(address string) (*client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", address, err)
 	}
-	client := &client{
-		address: address, connection: connection, kv: kvpb.NewKVClient(connection),
-		writeResults: make(chan error, maxPendingWrites),
-	}
+	client := &client{address: address, connection: connection, kv: kvpb.NewKVClient(connection)}
 	client.commands = query.NewClientEngine(&client.noWriteResponse)
 
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
@@ -56,14 +53,14 @@ func connect(address string) (*client, error) {
 
 func (client *client) Execute(line string) (string, error) {
 	if client.noWriteResponse && client.commands.IsWrite(line) {
-		if client.pendingWrites == cap(client.writeResults) {
-			client.writeError = errors.Join(client.writeError, <-client.writeResults)
-			client.pendingWrites--
-		}
-		client.pendingWrites++
+		client.pendingWrites.Add(1)
 		go func() {
-			_, err := client.execute(line)
-			client.writeResults <- err
+			defer client.pendingWrites.Done()
+			if _, err := client.execute(line); err != nil {
+				client.writeErrors.Lock()
+				client.writeError = errors.Join(client.writeError, err)
+				client.writeErrors.Unlock()
+			}
 		}()
 		return "", nil
 	}
@@ -78,10 +75,7 @@ func (client *client) Execute(line string) (string, error) {
 }
 
 func (client *client) waitWrites() error {
-	for client.pendingWrites > 0 {
-		client.writeError = errors.Join(client.writeError, <-client.writeResults)
-		client.pendingWrites--
-	}
+	client.pendingWrites.Wait()
 	err := client.writeError
 	client.writeError = nil
 	return err

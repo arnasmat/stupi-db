@@ -33,9 +33,10 @@ func (remote *blockedWriteClient) Execute(ctx context.Context, req *kvpb.Execute
 	return &kvpb.ExecuteResponse{Output: "value"}, nil
 }
 
-func TestNoWriteResponseAcceptsInputWhileWriteIsPending(t *testing.T) {
-	remote := &blockedWriteClient{started: make(chan struct{}, 1), release: make(chan struct{})}
-	client := &client{kv: remote, writeResults: make(chan error, maxPendingWrites)}
+func TestNoWriteResponseDoesNotLimitPendingWrites(t *testing.T) {
+	const writes = 128
+	remote := &blockedWriteClient{started: make(chan struct{}, writes), release: make(chan struct{})}
+	client := &client{kv: remote}
 	client.commands = query.NewClientEngine(&client.noWriteResponse)
 	defer func() {
 		close(remote.release)
@@ -47,8 +48,13 @@ func TestNoWriteResponseAcceptsInputWhileWriteIsPending(t *testing.T) {
 
 	writeReturned := make(chan error, 1)
 	go func() {
-		_, err := client.Execute("PUT key value")
-		writeReturned <- err
+		for i := 0; i < writes; i++ {
+			if _, err := client.Execute("PUT key value"); err != nil {
+				writeReturned <- err
+				return
+			}
+		}
+		writeReturned <- nil
 	}()
 	select {
 	case err := <-writeReturned:
@@ -58,10 +64,12 @@ func TestNoWriteResponseAcceptsInputWhileWriteIsPending(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("input blocked waiting for write response")
 	}
-	select {
-	case <-remote.started:
-	case <-time.After(time.Second):
-		t.Fatal("write was not sent")
+	for i := 0; i < writes; i++ {
+		select {
+		case <-remote.started:
+		case <-time.After(time.Second):
+			t.Fatal("write was not sent")
+		}
 	}
 
 	readReturned := make(chan error, 1)
@@ -77,7 +85,9 @@ func TestNoWriteResponseAcceptsInputWhileWriteIsPending(t *testing.T) {
 		t.Fatalf("read did not wait for outstanding write: %v", err)
 	case <-time.After(20 * time.Millisecond):
 	}
-	remote.release <- struct{}{}
+	for i := 0; i < writes; i++ {
+		remote.release <- struct{}{}
+	}
 	select {
 	case err := <-readReturned:
 		if err != nil {
@@ -111,10 +121,11 @@ func TestPipelinedWritesDrainBeforeReadsAndModeChanges(t *testing.T) {
 }
 
 func TestPipelinedWritesDrainAtEOF(t *testing.T) {
+	const writes = 128
 	node := startNode(t)
 	waitForLeader(t, node)
 	lines := []string{"CONFSET NO_WRITE_RESPONSE true"}
-	for i := 0; i < 2*maxPendingWrites; i++ {
+	for i := 0; i < writes; i++ {
 		lines = append(lines, fmt.Sprintf("PUT key%d value", i))
 	}
 	runLines(t, node.Address(), lines...)
@@ -123,7 +134,7 @@ func TestPipelinedWritesDrainAtEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	for i := 0; i < 2*maxPendingWrites; i++ {
+	for i := 0; i < writes; i++ {
 		if output, err := client.Execute(fmt.Sprintf("GET key%d", i)); err != nil || output != `"value"` {
 			t.Fatalf("GET key%d after EOF = (%q, %v)", i, output, err)
 		}
@@ -134,8 +145,9 @@ func TestPipelinedWriteErrorsAreReportedAtExit(t *testing.T) {
 	node := startNode(t)
 	waitForLeader(t, node)
 	var output bytes.Buffer
-	err := runCLI(strings.NewReader("CONFSET NO_WRITE_RESPONSE true\nPUT\nexit\n"), &output, node.Address())
-	if err == nil || !strings.Contains(err.Error(), "wrong number of arguments") {
+	input := "CONFSET NO_WRITE_RESPONSE true\n" + strings.Repeat("PUT\n", 16) + "exit\n"
+	err := runCLI(strings.NewReader(input), &output, node.Address())
+	if err == nil || strings.Count(err.Error(), "wrong number of arguments") != 16 {
 		t.Fatalf("pending write error = %v", err)
 	}
 }
