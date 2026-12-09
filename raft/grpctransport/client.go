@@ -22,6 +22,7 @@ const (
 	requestTimeout    = 500 * time.Millisecond
 	minBytesPerSecond = 1 << 20
 	joinTimeout       = 2 * time.Second
+	transferTimeout   = 2 * time.Second
 )
 
 type peer struct {
@@ -106,7 +107,7 @@ func (client *Client) TimeoutNow(peerID int, req raft.TimeoutNowRequest) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), transferTimeout)
 	defer cancel()
 	if _, err := peer.TimeoutNow(ctx, timeoutNowRequestToProto(req)); err != nil {
 		return unreachable(peerID, err)
