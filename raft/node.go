@@ -25,7 +25,7 @@ type StateMachine interface {
 
 type LogStore interface {
 	Entries() ([]wal.Entry, error)
-	Append(entry wal.Entry) error
+	Append(entries ...wal.Entry) error
 	TruncateAfter(index uint64) error
 }
 
@@ -251,11 +251,12 @@ func (node *Node) mergeEntries(entries []wal.Entry) error {
 			node.log = node.log[:entry.Index-1]
 			membershipChanged = true
 		}
-		for _, newEntry := range entries[i:] {
-			if err := node.logStore.Append(newEntry); err != nil {
-				return fmt.Errorf("raft: store entry %d: %w", newEntry.Index, err)
-			}
-			node.log = append(node.log, newEntry)
+		newEntries := entries[i:]
+		if err := node.logStore.Append(newEntries...); err != nil {
+			return fmt.Errorf("raft: store entries %d-%d: %w", entry.Index, newEntries[len(newEntries)-1].Index, err)
+		}
+		node.log = append(node.log, newEntries...)
+		for _, newEntry := range newEntries {
 			membershipChanged = membershipChanged || newEntry.Type == wal.EntryMembership
 		}
 		if membershipChanged {

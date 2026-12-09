@@ -53,11 +53,11 @@ func (store *fakeLogStore) Entries() ([]wal.Entry, error) {
 	return slices.Clone(store.entries), nil
 }
 
-func (store *fakeLogStore) Append(entry wal.Entry) error {
+func (store *fakeLogStore) Append(entries ...wal.Entry) error {
 	if store.failWith != nil {
 		return store.failWith
 	}
-	store.entries = append(store.entries, entry)
+	store.entries = append(store.entries, entries...)
 	return nil
 }
 

@@ -14,7 +14,7 @@ import (
 	"github.com/arnasmat/stupi-db/server/kvpb"
 )
 
-var errNoLeader = errors.New("no leader right now (an election is probably running), try again")
+var errNoLeader = errors.New("this node has not heard from a leader recently: an election may be running (try again in a few seconds), or this node may have been removed from the cluster (check NODES on another node)")
 
 const pageSizeTimeout = 2 * time.Second
 
