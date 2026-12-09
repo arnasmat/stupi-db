@@ -20,6 +20,7 @@ const statusPollInterval = 100 * time.Millisecond
 
 func main() {
 	var cfg server.Config
+	useDefaults := flag.Bool("default", false, "skip setup and use flags, stupi.conf, or defaults")
 	flag.StringVar(&cfg.Dir, "dir", "stupi.db", "data directory, created on first start")
 	flag.StringVar(&cfg.Listen, "listen", "localhost:5001", "address to accept connections on; use 0.0.0.0:<port> or a VPN address to accept other machines")
 	flag.StringVar(&cfg.Advertise, "advertise", "", "address other nodes and clients use to reach this node (default: the listen address)")
@@ -30,14 +31,15 @@ func main() {
 	})
 	flag.Parse()
 
-	if err := run(cfg); err != nil {
+	if err := run(cfg, *useDefaults); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg server.Config) error {
-	shouldStart, err := prepareDatabaseCreation(os.Stdin, os.Stdout, &cfg, term.IsTerminal(int(os.Stdin.Fd())))
+func run(cfg server.Config, useDefaults bool) error {
+	interactive := !useDefaults && term.IsTerminal(int(os.Stdin.Fd()))
+	shouldStart, err := prepareDatabaseCreation(os.Stdin, os.Stdout, &cfg, interactive)
 	if err != nil || !shouldStart {
 		return err
 	}
