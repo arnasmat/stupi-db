@@ -48,11 +48,11 @@ func connect(address string) (*client, error) {
 
 func (client *client) Execute(line string) (string, error) {
 	if client.commands.IsWrite(line) {
-		noWriteResponse, err := config.NoWriteResponse()
+		writeResponse, err := config.WriteResponse()
 		if err != nil {
 			return "", err
 		}
-		if noWriteResponse {
+		if !writeResponse {
 			go client.execute(line)
 			return "", nil
 		}

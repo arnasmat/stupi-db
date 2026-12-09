@@ -31,14 +31,14 @@ func (remote *blockedWriteClient) Execute(ctx context.Context, req *kvpb.Execute
 	return &kvpb.ExecuteResponse{Output: "value"}, nil
 }
 
-func TestNoWriteResponseDoesNotWait(t *testing.T) {
+func TestWriteResponseDisabledDoesNotWait(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const writes = 128
 	remote := &blockedWriteClient{started: make(chan struct{}, writes), release: make(chan struct{})}
 	client := &client{kv: remote}
 	client.commands = query.NewEngine(nil)
 	defer close(remote.release)
-	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE true"); err != nil {
+	if _, err := client.Execute("CONFSET writeResponse false"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,7 +82,7 @@ func TestNoWriteResponseDoesNotWait(t *testing.T) {
 	}
 }
 
-func TestNoWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
+func TestWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
 	t.Chdir(t.TempDir())
 	node := startNode(t)
 	waitForLeader(t, node)
@@ -91,7 +91,7 @@ func TestNoWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE true"); err != nil {
+	if _, err := client.Execute("CONFSET writeResponse false"); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := client.Execute("PUT async value"); err != nil || output != "" {
@@ -111,7 +111,7 @@ func TestNoWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE false"); err != nil {
+	if _, err := client.Execute("CONFSET writeResponse true"); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := client.Execute("PUT sync value"); err != nil || output != "OK" {
