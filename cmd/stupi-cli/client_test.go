@@ -38,7 +38,7 @@ func TestWriteResponseDisabledDoesNotWait(t *testing.T) {
 	client := &client{kv: remote}
 	client.commands = query.NewEngine(nil)
 	defer close(remote.release)
-	if _, err := client.Execute("CONFSET writeResponse false"); err != nil {
+	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE true"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,7 +91,7 @@ func TestWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	if _, err := client.Execute("CONFSET writeResponse false"); err != nil {
+	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE true"); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := client.Execute("PUT async value"); err != nil || output != "" {
@@ -111,7 +111,7 @@ func TestWriteResponseCanBeEnabledAndDisabled(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := client.Execute("CONFSET writeResponse true"); err != nil {
+	if _, err := client.Execute("CONFSET NO_WRITE_RESPONSE false"); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := client.Execute("PUT sync value"); err != nil || output != "OK" {

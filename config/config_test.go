@@ -18,8 +18,8 @@ func TestManagerFiltersSettingsByStage(t *testing.T) {
 					t.Fatalf("Settings() = %v, want PAGESIZE", settings)
 				}
 			} else if stage == StageWhileRunning {
-				if len(settings) != 1 || settings[0].Name != WriteResponseName {
-					t.Fatalf("Settings() = %v, want writeResponse", settings)
+				if len(settings) != 1 || settings[0].Name != NoWriteResponseName {
+					t.Fatalf("Settings() = %v, want NO_WRITE_RESPONSE", settings)
 				}
 			} else if len(settings) != 0 {
 				t.Fatalf("Settings() = %v, want no settings", settings)
@@ -49,19 +49,19 @@ func TestWriteResponseSetting(t *testing.T) {
 		t.Fatalf("default read created a config file: %v", err)
 	}
 	manager := NewManager(StageWhileRunning)
-	if found, err := manager.Set(WriteResponseName, "false"); err != nil || !found {
+	if found, err := manager.Set(NoWriteResponseName, "true"); err != nil || !found {
 		t.Fatalf("disable = (%t, %v)", found, err)
 	}
-	if value, found, err := NewManager(StageWhileRunning).Get("WRITERESPONSE"); err != nil || !found || value != "false" {
+	if value, found, err := NewManager(StageWhileRunning).Get("no_write_response"); err != nil || !found || value != "true" {
 		t.Fatalf("persisted value = (%q, %t, %v)", value, found, err)
 	}
-	if found, err := manager.Set(WriteResponseName, "invalid"); err == nil || !found {
+	if found, err := manager.Set(NoWriteResponseName, "invalid"); err == nil || !found {
 		t.Fatalf("invalid value = (%t, %v)", found, err)
 	}
 	if enabled, err := WriteResponse(); err != nil || enabled {
 		t.Fatalf("disabled value = (%t, %v), want false", enabled, err)
 	}
-	if found, err := manager.Set(WriteResponseName, "true"); err != nil || !found {
+	if found, err := manager.Set(NoWriteResponseName, "false"); err != nil || !found {
 		t.Fatalf("enable = (%t, %v)", found, err)
 	}
 	if enabled, err := WriteResponse(); err != nil || !enabled {
