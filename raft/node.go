@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -67,6 +68,8 @@ type Node struct {
 	nextIndex  map[int]uint64
 	matchIndex map[int]uint64
 	responded  map[int]bool
+	sendingTo  map[int]bool
+	background sync.WaitGroup
 }
 
 type proposalResult struct {
@@ -112,6 +115,7 @@ func NewNode(id int, address string, transport Transport, stateMachine StateMach
 		nextIndex:    make(map[int]uint64),
 		matchIndex:   make(map[int]uint64),
 		responded:    make(map[int]bool),
+		sendingTo:    make(map[int]bool),
 
 		committedMembers:      stored.Members,
 		committedLearners:     stored.Learners,
@@ -140,6 +144,7 @@ func (node *Node) becomeLeader() {
 	node.role = leader
 	node.leaderID = node.id
 	node.ticksSinceHeartbeat = 0
+	clear(node.responded)
 	for _, id := range node.replicationTargets() {
 		node.nextIndex[id] = node.lastIndex() + 1
 		node.matchIndex[id] = 0
@@ -325,11 +330,14 @@ func (node *Node) Heartbeat() error {
 }
 
 func (node *Node) heartbeat() error {
-	clear(node.responded)
 	if err := node.replicateAndCommit(); err != nil {
 		return err
 	}
-	return node.promoteCaughtUpLearner()
+	if err := node.promoteCaughtUpLearner(); err != nil {
+		return err
+	}
+	node.sendToLearners()
+	return nil
 }
 
 func (node *Node) Status() Status {
@@ -375,6 +383,9 @@ func (node *Node) replicateAndCommit() error {
 		if node.role != leader {
 			break
 		}
+		if _, isLearner := node.learners[peerID]; isLearner {
+			continue
+		}
 		node.replicateTo(peerID)
 	}
 	if node.role == leader {
@@ -407,6 +418,43 @@ func (node *Node) replicateTo(peerID int) {
 			return
 		}
 	}
+}
+
+func (node *Node) sendToLearners() {
+	if node.role != leader || node.membershipIndex > node.commitIndex {
+		return
+	}
+	term := node.currentTerm
+	for _, id := range slices.Sorted(maps.Keys(node.learners)) {
+		if node.sendingTo[id] {
+			continue
+		}
+		node.sendingTo[id] = true
+		node.responded[id] = false
+		node.background.Go(func() { node.sendInBackground(id, term) })
+	}
+}
+
+func (node *Node) WaitForBackgroundSends() {
+	node.background.Wait()
+}
+
+func (node *Node) sendInBackground(peerID int, term uint64) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	defer delete(node.sendingTo, peerID)
+	for node.isLearnerOf(term, peerID) {
+		before := node.matchIndex[peerID]
+		node.replicateTo(peerID)
+		if node.matchIndex[peerID] == before || node.matchIndex[peerID] >= node.lastIndex() {
+			return
+		}
+	}
+}
+
+func (node *Node) isLearnerOf(term uint64, peerID int) bool {
+	_, isLearner := node.learners[peerID]
+	return isLearner && node.role == leader && node.currentTerm == term
 }
 
 func (node *Node) requestFor(peerID int) AppendEntriesRequest {

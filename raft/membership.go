@@ -136,6 +136,7 @@ func (node *Node) changeMembership(term uint64, members, learners map[int]string
 	if node.commitIndex < index {
 		return ErrNotConfirmedByMajority
 	}
+	node.sendToLearners()
 	return nil
 }
 

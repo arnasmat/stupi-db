@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/arnasmat/stupi-db/wal"
 )
@@ -361,11 +364,34 @@ func promote(t *testing.T, leader *Node, id int) {
 		if _, isMember := leader.Members()[id]; isMember {
 			return
 		}
-		if err := leader.Heartbeat(); err != nil {
-			t.Fatal(err)
-		}
+		heartbeatAndWait(t, leader)
 	}
 	t.Fatalf("node %d was never promoted from learner to member", id)
+}
+
+func heartbeatAndWait(t *testing.T, leader *Node) {
+	t.Helper()
+	if err := leader.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundSends(leader)
+}
+
+func waitForBackgroundSends(node *Node) {
+	for {
+		node.mu.Lock()
+		sending := len(node.sendingTo)
+		node.mu.Unlock()
+		if sending == 0 {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+func sendToLearnersAndWait(node *Node) {
+	sendToLearners(node)
+	waitForBackgroundSends(node)
 }
 
 func TestRemoveMemberShrinksTheCluster(t *testing.T) {
@@ -541,6 +567,7 @@ func TestAddMemberAddsALearnerAndPromotesItOnceCaughtUp(t *testing.T) {
 	mustPut(t, leader, "during")
 
 	promote(t, leader, 2)
+	heartbeatAndWait(t, leader)
 
 	wantMembers(t, joiner, 1, 2)
 	if len(leader.Learners()) != 0 || len(joiner.Learners()) != 0 {
@@ -574,45 +601,91 @@ func TestLearnerThatStoppedAnsweringIsNotPromoted(t *testing.T) {
 	if _, err := leader.AddMember(address(2)); err != nil {
 		t.Fatal(err)
 	}
+	waitForBackgroundSends(leader)
 	if learner.lastIndex() != leader.lastIndex() {
-		t.Fatal("the learner should have caught up during AddMember")
+		t.Fatal("the learner should have caught up right after AddMember")
 	}
 
 	transport.Disconnect(2)
+	sendToLearnersAndWait(leader)
 	for range 10 {
-		if err := leader.Heartbeat(); err != nil {
-			t.Fatal(err)
-		}
+		heartbeatAndWait(t, leader)
 	}
 
 	wantMembers(t, leader, 1)
 	mustPut(t, leader, "still-writable")
 }
 
+type cutsLearnerOff struct {
+	*MemoryTransport
+	learner int
+	batches int
+}
+
+func (transport *cutsLearnerOff) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
+	if peerID == transport.learner && len(req.Entries) > 0 {
+		if transport.batches == 0 {
+			return AppendEntriesResponse{}, ErrUnreachable
+		}
+		transport.batches--
+	}
+	return transport.MemoryTransport.AppendEntries(peerID, req)
+}
+
 func TestNewLeaderKeepsCatchingUpTheLearner(t *testing.T) {
-	transport := NewMemoryTransport()
-	nodes := growCluster(t, transport, 3)
-	learner, learnerMachine := newSoloNode(t, transport, 4, newFakeLogStore())
+	memory := NewMemoryTransport()
+	transport := &cutsLearnerOff{MemoryTransport: memory, learner: 4, batches: 2}
+	first := mustNode(NewNode(1, address(1), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
+	memory.Register(first)
+	second, _ := newSoloNode(t, memory, 2, newFakeLogStore())
+	newSoloNode(t, memory, 3, newFakeLogStore())
+	learner, learnerMachine := newSoloNode(t, memory, 4, newFakeLogStore())
+	mustLead(t, first)
+	addMember(t, first, 2)
+	addMember(t, first, 3)
 	value := make([]byte, maxBatchBytes/3)
 	for i := range 10 {
-		if _, err := nodes[0].Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
+		if _, err := first.Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := nodes[0].AddMember(address(4)); err != nil {
+	if _, err := first.AddMember(address(4)); err != nil {
 		t.Fatal(err)
 	}
-	if learner.lastIndex() == nodes[0].lastIndex() {
-		t.Fatal("the learner caught up in one batch, the test needs it to be behind when the leader changes")
+	waitForBackgroundSends(first)
+	if learner.lastIndex() == 0 || learner.lastIndex() == first.lastIndex() {
+		t.Fatalf("learner has %d of %d entries, the test needs it halfway when the leader changes", learner.lastIndex(), first.lastIndex())
 	}
 
-	transport.Disconnect(1)
-	mustLead(t, nodes[1])
-	promote(t, nodes[1], 4)
+	memory.Disconnect(1)
+	mustLead(t, second)
+	promote(t, second, 4)
 
 	wantMembers(t, learner, 1, 2, 3, 4)
 	if len(learnerMachine.keys) != 10 {
 		t.Fatalf("learner has %d keys, want all 10", len(learnerMachine.keys))
+	}
+}
+
+func TestLearnerCatchesUpWithoutWaitingForHeartbeats(t *testing.T) {
+	transport := NewMemoryTransport()
+	leader, _ := newSoloNode(t, transport, 1, newFakeLogStore())
+	learner, _ := newSoloNode(t, transport, 2, newFakeLogStore())
+	mustLead(t, leader)
+	value := make([]byte, maxBatchBytes/3)
+	for i := range 10 {
+		if _, err := leader.Propose(wal.EntryPut, fmt.Appendf(nil, "k%d", i), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := leader.AddMember(address(2)); err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundSends(leader)
+
+	if learner.lastIndex() != leader.lastIndex() {
+		t.Fatalf("learner has %d of %d entries after one background run; batches should go back to back, not one per heartbeat", learner.lastIndex(), leader.lastIndex())
 	}
 }
 
@@ -665,7 +738,8 @@ func TestLearnerIsSavedInTheStateFileAndDoesNotCampaignAfterRestart(t *testing.T
 	if _, err := leader.AddMember(address(2)); err != nil {
 		t.Fatal(err)
 	}
-	mustPut(t, leader, "b")
+	waitForBackgroundSends(leader)
+	sendToLearnersAndWait(leader)
 
 	if !maps.Equal(joinerState.state.Learners, map[int]string{2: address(2)}) {
 		t.Fatalf("saved learners = %v, want node 2", joinerState.state.Learners)
@@ -677,4 +751,78 @@ func TestLearnerIsSavedInTheStateFileAndDoesNotCampaignAfterRestart(t *testing.T
 	if restarted.Status().Term != joiner.Status().Term {
 		t.Fatalf("restarted learner moved to term %d; learners must not campaign", restarted.Status().Term)
 	}
+}
+
+type blocksLearner struct {
+	*MemoryTransport
+	learner  int
+	blocking atomic.Bool
+	release  chan struct{}
+}
+
+func (transport *blocksLearner) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
+	if peerID == transport.learner && transport.blocking.Load() {
+		<-transport.release
+	}
+	return transport.MemoryTransport.AppendEntries(peerID, req)
+}
+
+func TestWritesDoNotWaitForASlowLearner(t *testing.T) {
+	memory := NewMemoryTransport()
+	transport := &blocksLearner{MemoryTransport: memory, learner: 3, release: make(chan struct{})}
+	t.Cleanup(func() { close(transport.release) })
+	leader := mustNode(NewNode(1, address(1), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
+	memory.Register(leader)
+	newSoloNode(t, memory, 2, newFakeLogStore())
+	newSoloNode(t, memory, 3, newFakeLogStore())
+	mustLead(t, leader)
+	addMember(t, leader, 2)
+	if _, err := leader.AddMember(address(3)); err != nil {
+		t.Fatal(err)
+	}
+	waitForBackgroundSends(leader)
+	transport.blocking.Store(true)
+	sendToLearners(leader)
+
+	written := make(chan error, 1)
+	go func() {
+		_, err := leader.Propose(wal.EntryPut, []byte("a"), []byte("v"))
+		written <- err
+	}()
+
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write waited for the learner, whose send is stuck")
+	}
+}
+
+func sendToLearners(node *Node) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	node.sendToLearners()
+}
+
+func TestLearnerGetsNoDataBeforeItsMembershipCommits(t *testing.T) {
+	transport := NewMemoryTransport()
+	nodes := growCluster(t, transport, 2)
+	leader := nodes[0]
+	learner, _ := newSoloNode(t, transport, 3, newFakeLogStore())
+	transport.Disconnect(2)
+
+	if _, err := leader.AddMember(address(3)); !errors.Is(err, ErrNotConfirmedByMajority) {
+		t.Fatalf("AddMember without a majority = %v, want ErrNotConfirmedByMajority", err)
+	}
+	for range 5 {
+		heartbeatAndWait(t, leader)
+	}
+	if learner.lastIndex() != 0 {
+		t.Fatalf("learner received %d entries before it was durably added; a failed ADDNODE could not be retried", learner.lastIndex())
+	}
+
+	transport.Reconnect(2)
+	promote(t, leader, 3)
 }

@@ -91,13 +91,15 @@ func addMember(t *testing.T, leader, node testNode) {
 	if err != nil {
 		t.Fatalf("AddMember(%s): %v", node.address, err)
 	}
-	for range 100 {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
 		if _, isMember := leader.replica.Node().Members()[id]; isMember {
 			return
 		}
 		if err := leader.replica.Node().Heartbeat(); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("node %d was never promoted from learner to member", id)
 }

@@ -84,7 +84,7 @@ func Start(cfg Config) (_ *Server, err error) {
 	}
 	server.closers = append(server.closers, log.Close)
 	transport := grpctransport.NewClient()
-	server.closers = append(server.closers, transport.Close)
+	server.closers = append(server.closers, server.waitForBackgroundSends, transport.Close)
 
 	state := raft.NewFileStateStore(filepath.Join(cfg.Dir, stateFileName))
 	server.replica, err = replicated.NewReplica(id, server.address, transport, store, log, state)
@@ -127,6 +127,13 @@ func (server *Server) Close() error {
 	server.stopTicking()
 	server.ticking.Wait()
 	return server.closeResources()
+}
+
+func (server *Server) waitForBackgroundSends() error {
+	if server.replica != nil {
+		server.replica.Node().WaitForBackgroundSends()
+	}
+	return nil
 }
 
 func (server *Server) closeResources() error {
