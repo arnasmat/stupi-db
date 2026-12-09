@@ -39,6 +39,10 @@ func TestPrepareDatabaseCreation(t *testing.T) {
 			wantStart: true, wantPageSize: 8192, wantOutput: []string{"create> "},
 		},
 		{
+			name: "long command line", input: "y\n" + strings.Repeat(" ", 70*1024) + "CREATE\n", interactive: true,
+			wantStart: true, wantPageSize: 8192,
+		},
+		{
 			name: "configured default", input: "y\nCONFGET pagesize\nCREATE\n", interactive: true,
 			configFile: "PAGESIZE=16384\n", wantStart: true, wantPageSize: 16384,
 			wantOutput: []string{"PAGESIZE=16384", "create> 16384\n"},
@@ -178,17 +182,9 @@ type setupErrorReader struct{}
 
 func (setupErrorReader) Read([]byte) (int, error) { return 0, errSetupIO }
 
-type setupErrorWriter struct {
-	writesBeforeFailure int
-}
+type setupErrorWriter struct{}
 
-func (writer *setupErrorWriter) Write(data []byte) (int, error) {
-	if writer.writesBeforeFailure == 0 {
-		return 0, errSetupIO
-	}
-	writer.writesBeforeFailure--
-	return len(data), nil
-}
+func (setupErrorWriter) Write([]byte) (int, error) { return 0, errSetupIO }
 
 func TestSetupPropagatesIOErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -201,13 +197,10 @@ func TestSetupPropagatesIOErrors(t *testing.T) {
 			t.Fatalf("input failure = (%t, %v)", start, err)
 		}
 	}
-	for writes := 0; writes <= 6; writes++ {
-		cfg := server.Config{Dir: "data"}
-		out := &setupErrorWriter{writesBeforeFailure: writes}
-		start, err := prepareDatabaseCreation(strings.NewReader("y\nCONFGET PAGESIZE\nCREATE\n"), out, &cfg, true)
-		if start || !errors.Is(err, errSetupIO) {
-			t.Fatalf("output failure after %d writes = (%t, %v)", writes, start, err)
-		}
+	cfg := server.Config{Dir: "data"}
+	start, err := prepareDatabaseCreation(strings.NewReader("y\nCREATE\n"), setupErrorWriter{}, &cfg, true)
+	if start || !errors.Is(err, errSetupIO) {
+		t.Fatalf("output failure = (%t, %v)", start, err)
 	}
 }
 

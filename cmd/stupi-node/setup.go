@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,20 +63,19 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 		}
 	}
 
+	scanner := bufio.NewScanner(input)
+	// Preserve the previous reader's unrestricted command length.
+	scanner.Buffer(nil, math.MaxInt)
 	for {
 		if _, err := fmt.Fprint(out, "create> "); err != nil {
 			return false, err
 		}
-		line, readErr := input.ReadString('\n')
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return false, readErr
+		if !scanner.Scan() {
+			return false, scanner.Err()
 		}
-		line = strings.TrimSpace(line)
+		line := strings.TrimSpace(scanner.Text())
 		args := strings.Fields(line)
 		if len(args) == 0 {
-			if errors.Is(readErr, io.EOF) {
-				return false, nil
-			}
 			continue
 		}
 
@@ -85,15 +85,16 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 		case "CREATE":
 			if len(args) != 1 {
 				err = fmt.Errorf("%w for CREATE (usage: CREATE)", query.ErrWrongArgsCount)
-			} else {
-				var value string
-				value, _, err = configuration.Get(config.PageSizeName)
-				if err == nil {
-					cfg.PageSize, err = config.ParsePageSize(value)
-				}
-				if err == nil {
-					return true, nil
-				}
+				break
+			}
+			var value string
+			value, _, err = configuration.Get(config.PageSizeName)
+			if err != nil {
+				break
+			}
+			cfg.PageSize, err = config.ParsePageSize(value)
+			if err == nil {
+				return true, nil
 			}
 		case "CANCEL":
 			return false, nil
@@ -108,9 +109,6 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 			if _, err := fmt.Fprintln(out, output); err != nil {
 				return false, err
 			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return false, nil
 		}
 	}
 }
