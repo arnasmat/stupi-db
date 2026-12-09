@@ -9,7 +9,7 @@ import (
 
 func TestHelpCommand(t *testing.T) {
 	engine := NewEngine(nil)
-	want := "ADDNODE <address>\nCONFGET <setting>\nCONFLIST\nCONFSET <setting> <value>\nCONTINUE <cursor>\nDEL <key>\nGET <key>\nGETRANGE <start> <end>\nHELP\nLEADER <node>\nNODES\nPUT <key> <value>\nREMOVENODE <node>\nTRAVERSE <start> <page-size>"
+	want := "ADDNODE <address>\nALIAS <name> <target>\nALIASES\nCONFGET <setting>\nCONFLIST\nCONFSET <setting> <value>\nCONTINUE <cursor>\nDEL <key>\nGET <key>\nGETRANGE <start> <end>\nHELP\nLEADER <node>\nNODES\nPUT <key> <value>\nREMOVENODE <node>\nTRAVERSE <start> <page-size>\nUNALIAS <name>"
 	for _, name := range []string{"HELP", "help", "HeLp"} {
 		output, err := engine.Execute(name)
 		if err != nil || output != want {

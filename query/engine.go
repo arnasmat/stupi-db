@@ -29,6 +29,9 @@ func (engine *Engine) Execute(line string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := resolveAliases(engine.storage, tokens); err != nil {
+		return "", err
+	}
 	parsedLine, err := parse(tokens)
 	if err != nil {
 		return "", err

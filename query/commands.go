@@ -36,6 +36,9 @@ func commands(configuration config.Manager) map[string]command {
 		confSetCommand(configuration),
 		confGetCommand(configuration),
 		confListCommand(configuration),
+		aliasCommand(),
+		unaliasCommand(),
+		aliasesCommand(),
 	}
 
 	registry := make(map[string]command)
