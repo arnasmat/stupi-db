@@ -20,7 +20,6 @@ func prepareDatabaseCreation(in io.Reader, out io.Writer, cfg *server.Config, in
 	if !interactive {
 		return true, nil
 	}
-	// A mounted data directory can exist before its database does.
 	if _, err := os.Stat(filepath.Join(cfg.Dir, "tree.db")); err == nil {
 		return true, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -64,7 +63,6 @@ func runCreateConfig(input *bufio.Reader, out io.Writer, cfg *server.Config) (bo
 	}
 
 	scanner := bufio.NewScanner(input)
-	// Preserve the previous reader's unrestricted command length.
 	scanner.Buffer(nil, math.MaxInt)
 	for {
 		if _, err := fmt.Fprint(out, "create> "); err != nil {
