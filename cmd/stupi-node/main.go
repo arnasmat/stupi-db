@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/arnasmat/stupi-db/config"
 	"github.com/arnasmat/stupi-db/raft"
 	"github.com/arnasmat/stupi-db/server"
@@ -35,6 +37,11 @@ func main() {
 }
 
 func run(cfg server.Config) error {
+	shouldStart, err := prepareDatabaseCreation(os.Stdin, os.Stdout, &cfg, term.IsTerminal(int(os.Stdin.Fd())))
+	if err != nil || !shouldStart {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
