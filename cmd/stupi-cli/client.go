@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -27,9 +26,6 @@ type client struct {
 	commands   *query.Engine
 
 	noWriteResponse bool
-	pendingWrites   sync.WaitGroup
-	writeErrors     sync.Mutex
-	writeError      error
 }
 
 func connect(address string) (*client, error) {
@@ -53,32 +49,15 @@ func connect(address string) (*client, error) {
 
 func (client *client) Execute(line string) (string, error) {
 	if client.noWriteResponse && client.commands.IsWrite(line) {
-		client.pendingWrites.Add(1)
-		go func() {
-			defer client.pendingWrites.Done()
-			if _, err := client.execute(line); err != nil {
-				client.writeErrors.Lock()
-				client.writeError = errors.Join(client.writeError, err)
-				client.writeErrors.Unlock()
-			}
-		}()
+		go client.execute(line)
 		return "", nil
 	}
 
-	pendingError := client.waitWrites()
 	output, handled, err := client.commands.ExecuteConfiguration(line)
 	if handled {
-		return output, errors.Join(pendingError, err)
+		return output, err
 	}
-	output, err = client.execute(line)
-	return output, errors.Join(pendingError, err)
-}
-
-func (client *client) waitWrites() error {
-	client.pendingWrites.Wait()
-	err := client.writeError
-	client.writeError = nil
-	return err
+	return client.execute(line)
 }
 
 func (client *client) execute(line string) (string, error) {
@@ -99,5 +78,5 @@ func (client *client) Prompt() string {
 }
 
 func (client *client) Close() error {
-	return errors.Join(client.waitWrites(), client.connection.Close())
+	return client.connection.Close()
 }
