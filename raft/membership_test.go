@@ -826,3 +826,48 @@ func TestLearnerGetsNoDataBeforeItsMembershipCommits(t *testing.T) {
 	transport.Reconnect(2)
 	promote(t, leader, 3)
 }
+
+type dropsAppends struct {
+	*MemoryTransport
+	dropping atomic.Bool
+}
+
+func (transport *dropsAppends) AppendEntries(peerID int, req AppendEntriesRequest) (AppendEntriesResponse, error) {
+	if transport.dropping.Load() {
+		return AppendEntriesResponse{}, ErrUnreachable
+	}
+	return transport.MemoryTransport.AppendEntries(peerID, req)
+}
+
+func TestNewLeaderChangesMembershipOnlyAfterCommittingInItsTerm(t *testing.T) {
+	memory := NewMemoryTransport()
+	transport := &dropsAppends{MemoryTransport: memory}
+	first, _ := newSoloNode(t, memory, 1, newFakeLogStore())
+	second := mustNode(NewNode(2, address(2), transport, newFakeStateMachine(), newFakeLogStore(), newFakeStateStore(), 0))
+	memory.Register(second)
+	newSoloNode(t, memory, 3, newFakeLogStore())
+	newSoloNode(t, memory, 4, newFakeLogStore())
+	mustLead(t, first)
+	addMember(t, first, 2)
+	addMember(t, first, 3)
+	heartbeatAndWait(t, first)
+
+	memory.Disconnect(1)
+	transport.dropping.Store(true)
+	mustLead(t, second)
+
+	if err := second.RemoveMember(1); !errors.Is(err, ErrLeaderNotReady) {
+		t.Fatalf("RemoveMember before the new leader committed its no-op = %v, want ErrLeaderNotReady", err)
+	}
+	if _, err := second.AddMember(address(4)); !errors.Is(err, ErrLeaderNotReady) {
+		t.Fatalf("AddMember before the new leader committed its no-op = %v, want ErrLeaderNotReady", err)
+	}
+
+	transport.dropping.Store(false)
+	heartbeatAndWait(t, second)
+
+	if err := second.RemoveMember(1); err != nil {
+		t.Fatalf("RemoveMember after the no-op committed: %v", err)
+	}
+	wantMembers(t, second, 2, 3)
+}

@@ -15,6 +15,7 @@ var (
 	ErrNotEmpty               = errors.New("raft: node already has data, only an empty node can join a cluster")
 	ErrMembershipChangeActive = errors.New("raft: another membership change is still in progress")
 	ErrRemovingLeader         = errors.New("raft: cannot remove the leader, make another node the leader first")
+	ErrLeaderNotReady         = errors.New("raft: the leader has not committed an entry of its own term yet, try again in a moment")
 )
 
 type MembershipTransport interface {
@@ -51,6 +52,9 @@ func (node *Node) AddMember(address string) (int, error) {
 	}
 	if node.role != leader || node.transferringTo != nobody {
 		return 0, ErrNotLeader
+	}
+	if !node.hasCommittedInCurrentTerm() {
+		return 0, ErrLeaderNotReady
 	}
 	if node.changingMembers || node.membershipIndex > node.commitIndex {
 		return 0, ErrMembershipChangeActive
@@ -94,6 +98,9 @@ func (node *Node) RemoveMember(id int) error {
 
 	if node.role != leader || node.transferringTo != nobody {
 		return ErrNotLeader
+	}
+	if !node.hasCommittedInCurrentTerm() {
+		return ErrLeaderNotReady
 	}
 	if node.changingMembers || node.membershipIndex > node.commitIndex {
 		return ErrMembershipChangeActive
@@ -141,7 +148,7 @@ func (node *Node) changeMembership(term uint64, members, learners map[int]string
 }
 
 func (node *Node) promoteCaughtUpLearner() error {
-	if node.role != leader || node.transferringTo != nobody || node.changingMembers || node.membershipIndex > node.commitIndex {
+	if node.role != leader || node.transferringTo != nobody || !node.hasCommittedInCurrentTerm() || node.changingMembers || node.membershipIndex > node.commitIndex {
 		return nil
 	}
 	for _, id := range slices.Sorted(maps.Keys(node.learners)) {
@@ -157,6 +164,14 @@ func (node *Node) promoteCaughtUpLearner() error {
 		return node.replicateAndCommit()
 	}
 	return nil
+}
+
+func (node *Node) hasCommittedInCurrentTerm() bool {
+	if node.lastIndex() == 0 {
+		return true
+	}
+	term, _ := node.termAt(node.commitIndex)
+	return term == node.currentTerm
 }
 
 func (node *Node) isCaughtUp(id int) bool {
