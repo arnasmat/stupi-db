@@ -167,10 +167,10 @@ func queryGet(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get pretty-print setting: %w", err)
 	}
-	return formatGetValue(value, prettyPrint), nil
+	return formatValue(value, prettyPrint), nil
 }
 
-func formatGetValue(value []byte, prettyPrint bool) string {
+func formatValue(value []byte, prettyPrint bool) string {
 	if prettyPrint && utf8.Valid(value) {
 		return string(value)
 	}
@@ -218,7 +218,11 @@ func queryGetRange(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("getrange: %w", err)
 	}
-	return formatEntries(entries), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("getrange pretty-print setting: %w", err)
+	}
+	return formatEntries(entries, prettyPrint), nil
 }
 
 func traverseCommand() command {
@@ -234,7 +238,11 @@ func queryTraverse(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("traverse: %w", err)
 	}
-	return formatTraversalResult(result, cursor, pageSize), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("traverse pretty-print setting: %w", err)
+	}
+	return formatTraversalResult(result, cursor, pageSize, prettyPrint), nil
 }
 
 func continueCommand() command {
@@ -253,7 +261,11 @@ func queryContinue(storage Storage, args []string) (string, error) {
 	if len(result.Entries) == 0 {
 		nextCursor = cursor
 	}
-	return formatTraversalResult(result, nextCursor, cursor.PageSize), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("continue pretty-print setting: %w", err)
+	}
+	return formatTraversalResult(result, nextCursor, cursor.PageSize, prettyPrint), nil
 }
 
 func leaderCommand() command {
@@ -337,21 +349,21 @@ func queryNodes(storage Storage, _ []string) (string, error) {
 	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
-func formatEntries(entries []bplustree.Entry) string {
+func formatEntries(entries []bplustree.Entry, prettyPrint bool) string {
 	var output strings.Builder
 	for _, entry := range entries {
-		fmt.Fprintf(&output, "%q = %q\n", entry.Key, entry.Value)
+		fmt.Fprintf(&output, "%q = %s\n", entry.Key, formatValue(entry.Value, prettyPrint))
 	}
 	fmt.Fprintf(&output, "Count: %d", len(entries))
 	return output.String()
 }
 
-func formatTraversalResult(result *bplustree.TraversalResult, cursor *bplustree.Cursor, pageSize int) string {
+func formatTraversalResult(result *bplustree.TraversalResult, cursor *bplustree.Cursor, pageSize int, prettyPrint bool) string {
 	if cursor == nil && len(result.Entries) > 0 {
 		cursor = &bplustree.Cursor{
 			PageSize:        pageSize,
 			LastReturnedKey: result.Entries[len(result.Entries)-1].Key,
 		}
 	}
-	return fmt.Sprintf("%s\nHasMore: %t\nCursor: %q", formatEntries(result.Entries), result.HasMore, cursor.Serialize())
+	return fmt.Sprintf("%s\nHasMore: %t\nCursor: %q", formatEntries(result.Entries, prettyPrint), result.HasMore, cursor.Serialize())
 }
