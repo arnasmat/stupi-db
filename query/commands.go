@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/config"
@@ -22,6 +23,7 @@ type command struct {
 
 func commands(configuration config.Manager) map[string]command {
 	all := []command{
+		clearCommand(),
 		getCommand(),
 		putCommand(),
 		deleteCommand(),
@@ -136,6 +138,17 @@ func confListCommand(configuration config.Manager) command {
 	}
 }
 
+func clearCommand() command {
+	return command{
+		name:          "CLEAR",
+		argsCount:     0,
+		documentation: "CLEAR",
+		query: func(_ Storage, _ []string) (string, error) {
+			return "\033[2J\033[H", nil
+		},
+	}
+}
+
 func getCommand() command {
 	return command{name: "GET", argsCount: 1, documentation: "GET <key>", query: queryGet}
 }
@@ -150,7 +163,18 @@ func queryGet(storage Storage, args []string) (string, error) {
 	if !isFound {
 		return "NOT FOUND", nil
 	}
-	return strconv.Quote(string(value)), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("get pretty-print setting: %w", err)
+	}
+	return formatGetValue(value, prettyPrint), nil
+}
+
+func formatGetValue(value []byte, prettyPrint bool) string {
+	if prettyPrint && utf8.Valid(value) {
+		return string(value)
+	}
+	return strconv.Quote(string(value))
 }
 
 func putCommand() command {
