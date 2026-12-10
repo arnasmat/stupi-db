@@ -6,11 +6,20 @@ import (
 )
 
 type Manager struct {
-	stage Stage
+	stage         Stage
+	initialValues map[string]string
 }
 
 func NewManager(stage Stage) Manager {
 	return Manager{stage: stage}
+}
+
+func (manager Manager) WithInitialValues(values map[string]string) Manager {
+	manager.initialValues = make(map[string]string, len(values))
+	for name, value := range values {
+		manager.initialValues[strings.ToUpper(name)] = value
+	}
+	return manager
 }
 
 func (manager Manager) Settings() []Setting {
@@ -36,6 +45,9 @@ func (manager Manager) Get(name string) (string, bool, error) {
 	if !exists {
 		return "", false, nil
 	}
+	if value, exists := manager.initialValues[setting.Name]; exists {
+		return value, true, nil
+	}
 	value, err := setting.Get()
 	return value, true, err
 }
@@ -45,5 +57,9 @@ func (manager Manager) Set(name string, value string) (bool, error) {
 	if !exists {
 		return false, nil
 	}
-	return true, setting.Set(value)
+	if err := setting.Set(value); err != nil {
+		return true, err
+	}
+	delete(manager.initialValues, setting.Name)
+	return true, nil
 }

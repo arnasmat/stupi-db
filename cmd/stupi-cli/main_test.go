@@ -61,9 +61,9 @@ func TestCLIRunsCommandsOnANode(t *testing.T) {
 	node := startNode(t)
 	waitForLeader(t, node)
 
-	output := runLines(t, node.Address(), "PUT a 1", "GET a", "GET missing")
+	output := runLines(t, node.Address(), "PUT a 1", "GET a", "CLEAR", "GET missing")
 
-	for _, want := range []string{"OK", `"1"`, "NOT FOUND"} {
+	for _, want := range []string{"OK", `"1"`, "\033[2J\033[H", "NOT FOUND"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("output missing %q:\n%s", want, output)
 		}

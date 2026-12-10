@@ -24,6 +24,10 @@ func NewEngine(storage Storage) *Engine {
 	}
 }
 
+func NewConfigurationEngine(configuration config.Manager) *Engine {
+	return &Engine{commands: configurationCommands(configuration)}
+}
+
 func (engine *Engine) Execute(line string) (string, error) {
 	tokens, err := lex(line)
 	if err != nil {

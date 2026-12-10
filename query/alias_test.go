@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/arnasmat/stupi-db/bplustreestore"
+	"github.com/arnasmat/stupi-db/config"
 )
 
 type aliasStep struct {
@@ -181,5 +182,13 @@ func TestAliasCommandsWrapStorageErrors(t *testing.T) {
 		if _, err := engine.Execute(line); !errors.Is(err, bplustreestore.ErrClosed) {
 			t.Errorf("Execute(%q) error = %v, want bplustreestore.ErrClosed", line, err)
 		}
+	}
+}
+
+func TestAliasWithoutStorageReturnsError(t *testing.T) {
+	engine := NewConfigurationEngine(config.NewManager(config.StageBeforeCreate))
+	_, err := engine.Execute("CONFSET PAGESIZE $size")
+	if err == nil || !strings.Contains(err.Error(), "aliases are not available") {
+		t.Fatalf("error = %v, want aliases not available", err)
 	}
 }

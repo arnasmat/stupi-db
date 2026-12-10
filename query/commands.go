@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/arnasmat/stupi-db/algorithms/bplustree"
 	"github.com/arnasmat/stupi-db/config"
@@ -22,6 +23,7 @@ type command struct {
 
 func commands(configuration config.Manager) map[string]command {
 	all := []command{
+		clearCommand(),
 		getCommand(),
 		putCommand(),
 		deleteCommand(),
@@ -32,33 +34,43 @@ func commands(configuration config.Manager) map[string]command {
 		addNodeCommand(),
 		removeNodeCommand(),
 		nodesCommand(),
-		helpCommand(),
-		confSetCommand(configuration),
-		confGetCommand(configuration),
-		confListCommand(configuration),
 		aliasCommand(),
 		unaliasCommand(),
 		aliasesCommand(),
 	}
 
-	registry := make(map[string]command)
+	registry := configurationCommands(configuration)
 	for _, c := range all {
 		registry[c.name] = c
 	}
 	return registry
 }
 
-func helpCommand() command {
-	return command{name: "HELP", argsCount: 0, documentation: "HELP", query: queryHelp}
+func configurationCommands(configuration config.Manager) map[string]command {
+	registry := make(map[string]command)
+	for _, c := range []command{
+		confSetCommand(configuration),
+		confGetCommand(configuration),
+		confListCommand(configuration),
+	} {
+		registry[c.name] = c
+	}
+	registry["HELP"] = helpCommand(registry)
+	return registry
 }
 
-func queryHelp(_ Storage, _ []string) (string, error) {
-	var documentation []string
-	for _, command := range commands(config.NewManager(config.StageWhileRunning)) {
-		documentation = append(documentation, command.documentation)
+func helpCommand(registry map[string]command) command {
+	return command{
+		name: "HELP", argsCount: 0, documentation: "HELP",
+		query: func(_ Storage, _ []string) (string, error) {
+			var documentation []string
+			for _, command := range registry {
+				documentation = append(documentation, command.documentation)
+			}
+			slices.Sort(documentation)
+			return strings.Join(documentation, "\n"), nil
+		},
 	}
-	slices.Sort(documentation)
-	return strings.Join(documentation, "\n"), nil
 }
 
 func confGetCommand(configuration config.Manager) command {
@@ -67,7 +79,7 @@ func confGetCommand(configuration config.Manager) command {
 		argsCount:     1,
 		documentation: "CONFGET <setting>",
 		query: func(storage Storage, args []string) (string, error) {
-			if strings.EqualFold(args[0], config.PageSizeName) {
+			if storage != nil && strings.EqualFold(args[0], config.PageSizeName) {
 				pageSize, err := storage.PageSize()
 				if err != nil {
 					return "", err
@@ -129,6 +141,17 @@ func confListCommand(configuration config.Manager) command {
 	}
 }
 
+func clearCommand() command {
+	return command{
+		name:          "CLEAR",
+		argsCount:     0,
+		documentation: "CLEAR",
+		query: func(_ Storage, _ []string) (string, error) {
+			return "\033[2J\033[H", nil
+		},
+	}
+}
+
 func getCommand() command {
 	return command{name: "GET", argsCount: 1, documentation: "GET <key>", query: queryGet}
 }
@@ -143,7 +166,18 @@ func queryGet(storage Storage, args []string) (string, error) {
 	if !isFound {
 		return "NOT FOUND", nil
 	}
-	return strconv.Quote(string(value)), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("get pretty-print setting: %w", err)
+	}
+	return formatValue(value, prettyPrint), nil
+}
+
+func formatValue(value []byte, prettyPrint bool) string {
+	if prettyPrint && utf8.Valid(value) {
+		return string(value)
+	}
+	return strconv.Quote(string(value))
 }
 
 func putCommand() command {
@@ -187,7 +221,11 @@ func queryGetRange(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("getrange: %w", err)
 	}
-	return formatEntries(entries), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("getrange pretty-print setting: %w", err)
+	}
+	return formatEntries(entries, prettyPrint), nil
 }
 
 func traverseCommand() command {
@@ -203,7 +241,11 @@ func queryTraverse(storage Storage, args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("traverse: %w", err)
 	}
-	return formatTraversalResult(result, cursor, pageSize), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("traverse pretty-print setting: %w", err)
+	}
+	return formatTraversalResult(result, cursor, pageSize, prettyPrint), nil
 }
 
 func continueCommand() command {
@@ -222,7 +264,11 @@ func queryContinue(storage Storage, args []string) (string, error) {
 	if len(result.Entries) == 0 {
 		nextCursor = cursor
 	}
-	return formatTraversalResult(result, nextCursor, cursor.PageSize), nil
+	prettyPrint, err := config.PrettyPrint()
+	if err != nil {
+		return "", fmt.Errorf("continue pretty-print setting: %w", err)
+	}
+	return formatTraversalResult(result, nextCursor, cursor.PageSize, prettyPrint), nil
 }
 
 func leaderCommand() command {
@@ -306,21 +352,21 @@ func queryNodes(storage Storage, _ []string) (string, error) {
 	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
-func formatEntries(entries []bplustree.Entry) string {
+func formatEntries(entries []bplustree.Entry, prettyPrint bool) string {
 	var output strings.Builder
 	for _, entry := range entries {
-		fmt.Fprintf(&output, "%q = %q\n", entry.Key, entry.Value)
+		fmt.Fprintf(&output, "%q = %s\n", entry.Key, formatValue(entry.Value, prettyPrint))
 	}
 	fmt.Fprintf(&output, "Count: %d", len(entries))
 	return output.String()
 }
 
-func formatTraversalResult(result *bplustree.TraversalResult, cursor *bplustree.Cursor, pageSize int) string {
+func formatTraversalResult(result *bplustree.TraversalResult, cursor *bplustree.Cursor, pageSize int, prettyPrint bool) string {
 	if cursor == nil && len(result.Entries) > 0 {
 		cursor = &bplustree.Cursor{
 			PageSize:        pageSize,
 			LastReturnedKey: result.Entries[len(result.Entries)-1].Key,
 		}
 	}
-	return fmt.Sprintf("%s\nHasMore: %t\nCursor: %q", formatEntries(result.Entries), result.HasMore, cursor.Serialize())
+	return fmt.Sprintf("%s\nHasMore: %t\nCursor: %q", formatEntries(result.Entries, prettyPrint), result.HasMore, cursor.Serialize())
 }

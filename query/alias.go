@@ -26,6 +26,9 @@ func resolveAliases(storage Storage, tokens []token) error {
 		if i == 0 || !tokens[i].isAlias {
 			continue
 		}
+		if storage == nil {
+			return fmt.Errorf("alias %q: aliases are not available before the database is created", tokens[i].value)
+		}
 		target, isFound, err := storage.Get(aliasKey(tokens[i].value))
 		if err != nil {
 			return fmt.Errorf("resolve alias: %w", err)

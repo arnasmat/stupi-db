@@ -22,6 +22,11 @@ var (
 type Store struct {
 	mu   sync.RWMutex
 	tree *bplustree.BpTree
+
+	stopSync    chan struct{}
+	syncDone    chan struct{}
+	syncErr     error
+	syncedIndex uint64
 }
 
 func Create(dir string, blockSize uint32) (*Store, error) {
@@ -32,7 +37,7 @@ func Create(dir string, blockSize uint32) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bplustreestore: create tree: %w", err)
 	}
-	return &Store{tree: tree}, nil
+	return newStore(tree, defaultSyncInterval), nil
 }
 
 func Open(dir string) (*Store, error) {
@@ -40,14 +45,14 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bplustreestore: open tree: %w", err)
 	}
-	return &Store{tree: tree}, nil
+	return newStore(tree, defaultSyncInterval), nil
 }
 
 func (store *Store) Apply(entry wal.Entry) (bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.tree == nil {
-		return false, ErrClosed
+		return false, errors.Join(ErrClosed, store.syncErr)
 	}
 	applied := store.tree.AppliedIndex()
 	if entry.Index <= applied {
@@ -99,7 +104,7 @@ func (store *Store) Get(key []byte) ([]byte, bool, error) {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return nil, false, ErrClosed
+		return nil, false, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.Get(key)
 }
@@ -108,7 +113,7 @@ func (store *Store) GetRange(startKey, endKey []byte) ([]bplustree.Entry, error)
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return []bplustree.Entry{}, ErrClosed
+		return []bplustree.Entry{}, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.GetRange(startKey, endKey)
 }
@@ -117,7 +122,7 @@ func (store *Store) Traverse(startKey []byte, pageSize int) (*bplustree.Traversa
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return nil, nil, ErrClosed
+		return nil, nil, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.Traverse(startKey, pageSize)
 }
@@ -126,7 +131,7 @@ func (store *Store) Continue(cursor *bplustree.Cursor) (*bplustree.TraversalResu
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return nil, nil, ErrClosed
+		return nil, nil, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.Continue(cursor)
 }
@@ -135,7 +140,7 @@ func (store *Store) PageSize() (uint32, error) {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return 0, ErrClosed
+		return 0, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.BlockSize(), nil
 }
@@ -144,7 +149,7 @@ func (store *Store) ValidatePut(key, value []byte) error {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return ErrClosed
+		return errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.ValidatePut(key, value)
 }
@@ -153,23 +158,28 @@ func (store *Store) AppliedIndex() (uint64, error) {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	if store.tree == nil {
-		return 0, ErrClosed
+		return 0, errors.Join(ErrClosed, store.syncErr)
 	}
 	return store.tree.AppliedIndex(), nil
 }
 
 func (store *Store) Close() error {
 	store.mu.Lock()
-	defer store.mu.Unlock()
 	if store.tree == nil {
-		return ErrClosed
+		err := errors.Join(ErrClosed, store.syncErr)
+		store.mu.Unlock()
+		return err
 	}
+	close(store.stopSync)
 	err := store.tree.Close()
 	store.tree = nil
+	store.mu.Unlock()
+	<-store.syncDone
 	return err
 }
 
 func (store *Store) abort(cause error) error {
+	close(store.stopSync)
 	_ = store.tree.Abort()
 	store.tree = nil
 	return fmt.Errorf("%w: %w", ErrAborted, cause)

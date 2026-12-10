@@ -11,20 +11,30 @@ func TestManagerFiltersSettingsByStage(t *testing.T) {
 	for _, stage := range []Stage{StageBeforeCreate, StageOnOpen, StageWhileRunning} {
 		t.Run(stage.String(), func(t *testing.T) {
 			manager := NewManager(stage)
-			available := stage == StageBeforeCreate
+			var wantSetting string
+			switch stage {
+			case StageBeforeCreate:
+				wantSetting = PageSizeName
+			case StageWhileRunning:
+				wantSetting = PrettyPrintName
+			}
 			settings := manager.Settings()
-			if available {
-				if len(settings) != 1 || settings[0].Name != PageSizeName {
-					t.Fatalf("Settings() = %v, want PAGESIZE", settings)
+			if wantSetting == "" {
+				if len(settings) != 0 {
+					t.Fatalf("Settings() = %v, want no settings", settings)
 				}
-			} else if len(settings) != 0 {
-				t.Fatalf("Settings() = %v, want no settings", settings)
+			} else if len(settings) != 1 || settings[0].Name != wantSetting {
+				t.Fatalf("Settings() = %v, want %s", settings, wantSetting)
 			}
-			if _, found, err := manager.Get("pagesize"); err != nil || found != available {
-				t.Fatalf("Get(pagesize) = (_, %t, %v), want found=%t", found, err, available)
+			if _, found, err := manager.Get(wantSetting); err != nil || found != (wantSetting != "") {
+				t.Fatalf("Get(%s) = (_, %t, %v), want found=%t", wantSetting, found, err, wantSetting != "")
 			}
-			if found, err := manager.Set("pagesize", "8192"); err != nil || found != available {
-				t.Fatalf("Set(pagesize) = (%t, %v), want found=%t", found, err, available)
+			value := "8192"
+			if wantSetting == PrettyPrintName {
+				value = "false"
+			}
+			if found, err := manager.Set(wantSetting, value); err != nil || found != (wantSetting != "") {
+				t.Fatalf("Set(%s) = (%t, %v), want found=%t", wantSetting, found, err, wantSetting != "")
 			}
 			if _, found, err := manager.Get("unknown"); err != nil || found {
 				t.Fatalf("Get(unknown) = (_, %t, %v)", found, err)
@@ -43,6 +53,48 @@ func TestDefaultPageSizeDoesNotCreateConfigFile(t *testing.T) {
 	}
 	if _, err := os.Stat(configFileName); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("default read created config file: %v", err)
+	}
+}
+
+func TestDefaultPrettyPrintDoesNotCreateConfigFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if got, err := PrettyPrint(); err != nil || got {
+		t.Fatalf("PrettyPrint() = (%t, %v), want false", got, err)
+	}
+	if _, err := os.Stat(configFileName); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default read created config file: %v", err)
+	}
+}
+
+func TestManagerValidatesPrettyPrintBeforeWriting(t *testing.T) {
+	t.Chdir(t.TempDir())
+	manager := NewManager(StageWhileRunning)
+	if found, err := manager.Set(PrettyPrintName, "TRUE"); err != nil || !found {
+		t.Fatalf("Set(PRETTYPRINT) = (%t, %v)", found, err)
+	}
+	if got, found, err := manager.Get("prettyprint"); err != nil || !found || got != "true" {
+		t.Fatalf("Get(PRETTYPRINT) = (%q, %t, %v), want true", got, found, err)
+	}
+	if got, err := PrettyPrint(); err != nil || !got {
+		t.Fatalf("PrettyPrint() = (%t, %v), want true", got, err)
+	}
+	for _, value := range []string{"", "yes", "on"} {
+		if found, err := manager.Set(PrettyPrintName, value); err == nil || !found {
+			t.Errorf("Set(PRETTYPRINT, %q) = (%t, %v), want validation error", value, found, err)
+		}
+	}
+	if got, err := PrettyPrint(); err != nil || !got {
+		t.Fatalf("invalid values changed PRETTYPRINT: (%t, %v)", got, err)
+	}
+}
+
+func TestPrettyPrintRejectsInvalidConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(configFileName, []byte("PRETTYPRINT=maybe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrettyPrint(); err == nil {
+		t.Fatal("PrettyPrint accepted invalid configured value")
 	}
 }
 
