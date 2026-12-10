@@ -86,7 +86,7 @@ func prettyPrintSetting() Setting {
 	return Setting{
 		Name:          PrettyPrintName,
 		defaultValue:  "false",
-		Documentation: "Print valid UTF-8 GET values as literal terminal text instead of quoted strings",
+		Documentation: "Print valid UTF-8 query values as literal terminal text instead of quoted strings",
 		Stage:         StageWhileRunning,
 		Get:           getPrettyPrint,
 		set:           setPrettyPrint,

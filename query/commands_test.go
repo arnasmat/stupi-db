@@ -163,7 +163,7 @@ func TestEmptyTraverseCommand(t *testing.T) {
 
 func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
 	engine, _ := newCommandTestEngine(t)
-	if got := executeCommand(t, engine, "CONFLIST"); got != "PRETTYPRINT=false\tPrint valid UTF-8 GET values as literal terminal text instead of quoted strings" {
+	if got := executeCommand(t, engine, "CONFLIST"); got != "PRETTYPRINT=false\tPrint valid UTF-8 query values as literal terminal text instead of quoted strings" {
 		t.Fatalf("runtime config list = %q", got)
 	}
 	if got := executeCommand(t, engine, "CONFGET pagesize"); got != "8192" {
@@ -248,7 +248,7 @@ func TestGetPrettyPrintUsesTerminalText(t *testing.T) {
 	}
 }
 
-func TestFormatGetValue(t *testing.T) {
+func TestFormatValue(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		value       []byte
@@ -260,8 +260,8 @@ func TestFormatGetValue(t *testing.T) {
 		{name: "invalid UTF-8 remains quoted", value: []byte{0xff}, prettyPrint: true, want: `"\xff"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := formatGetValue(test.value, test.prettyPrint); got != test.want {
-				t.Fatalf("formatGetValue() = %q, want %q", got, test.want)
+			if got := formatValue(test.value, test.prettyPrint); got != test.want {
+				t.Fatalf("formatValue() = %q, want %q", got, test.want)
 			}
 		})
 	}
