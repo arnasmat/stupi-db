@@ -63,7 +63,7 @@ We'll categorize the commands into three types -- configuration, database, netwo
 - `GET <key>` -- get a key from the database. `GET TRUTH` should return the previously set value -- `"man i love stupi-db"` or `"boom"`
 - `DEL <key>` -- delete a key from the database. Running `DEL X` and then `GET X` should return `"Not found"`
 
-- `ALIAS <name> <value>` -- add an alias for value. usable with `$<name>`. E.g. `ALIAS hi TRUTH` `GET $hi` would return the content of TRUTH. (under the hood is stored as `__alias:hi`)
+- `ALIAS <name> <target>` -- add an alias for value. usable with `$<name>`. E.g. `ALIAS hi TRUTH` `GET $hi` would return the content of TRUTH. (under the hood is stored as `__alias:hi`)
 - `UNALIAS <name>` -- remove an alias
 - `ALIASES` -- list aliases. (under the hood does a `GETRANGE __alias: __alias;`)
 
