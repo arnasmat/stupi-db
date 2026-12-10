@@ -59,7 +59,7 @@ We'll categorize the commands into three types -- configuration, database, netwo
 
 ### Database
 
-- `PUT <key> <value>` -- put a value into the database, the main command.  Puts a key into a value, use quotes if you it is multiple words, e.g. `PUT TRUTH "man i love stupi-db"`. Upsertion is on by default, so `PUT TRUTH "boom"` would replace it.
+- `PUT <key> <value>` -- put a value into the database, the main command.  Puts a key into a value, use quotes if you it is multiple words, e.g. `PUT TRUTH "man i love stupi-db"`. we upsert values, so `PUT TRUTH "boom"` would replace it.
 - `GET <key>` -- get a key from the database. `GET TRUTH` should return the previously set value -- `"man i love stupi-db"` or `"boom"`
 - `DEL <key>` -- delete a key from the database. Running `DEL X` and then `GET X` should return `"Not found"`
 - `GETRANGE <start> <end>` -- get a range of values. Note that since data is stored as byte arrays, the range queries run like that, so some ordering may feel weird. Example
