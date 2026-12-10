@@ -1,0 +1,22 @@
+# Only Go sources and dependency manifests belong in the build context.
+**
+!go.mod
+!go.sum
+!algorithms/
+!algorithms/**
+!bplustreestore/
+!bplustreestore/**
+!cmd/
+!cmd/**
+!config/
+!config/**
+!query/
+!query/**
+!raft/
+!raft/**
+!replicated/
+!replicated/**
+!server/
+!server/**
+!wal/
+!wal/**
