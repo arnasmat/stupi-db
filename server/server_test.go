@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/arnasmat/stupi-db/raft"
 	"github.com/arnasmat/stupi-db/server/kvpb"
 )
 
@@ -232,11 +233,21 @@ func TestFollowerForwardsRemoveNodeToTheLeader(t *testing.T) {
 
 func TestRemovingTheLeaderIsRefused(t *testing.T) {
 	leader, _ := startTwoNodeCluster(t)
-
-	resp := execute(t, leader.Address(), fmt.Sprintf("REMOVENODE %d", leader.Node().Status().ID))
-
-	if !strings.Contains(resp.GetError(), "make another node the leader first") {
-		t.Fatalf("REMOVENODE of the leader = %+v, want a refusal", resp)
+	command := fmt.Sprintf("REMOVENODE %d", leader.Node().Status().ID)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp := execute(t, leader.Address(), command)
+		if strings.Contains(resp.GetError(), raft.ErrMembershipChangeActive.Error()) {
+			if time.Now().After(deadline) {
+				t.Fatalf("membership change did not finish: %s", resp.GetError())
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if !strings.Contains(resp.GetError(), "make another node the leader first") {
+			t.Fatalf("REMOVENODE of the leader = %+v, want a refusal", resp)
+		}
+		return
 	}
 }
 
