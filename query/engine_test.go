@@ -18,6 +18,7 @@ func TestEngineCommands(t *testing.T) {
 		want string
 	}{
 		{"GET a", "NOT FOUND"},
+		{"CLEAR", "\033[2J\033[H"},
 		{"PUT a 1", "OK"},
 		{"GET a", `"1"`},
 		{"get a", `"1"`},

@@ -56,6 +56,7 @@ func (stage Stage) String() string {
 func Settings() map[string]Setting {
 	all := []Setting{
 		pageSizeSetting(),
+		prettyPrintSetting(),
 	}
 
 	registry := make(map[string]Setting)
@@ -65,7 +66,10 @@ func Settings() map[string]Setting {
 	return registry
 }
 
-const PageSizeName = "PAGESIZE"
+const (
+	PageSizeName    = "PAGESIZE"
+	PrettyPrintName = "PRETTYPRINT"
+)
 
 func pageSizeSetting() Setting {
 	return Setting{
@@ -78,8 +82,31 @@ func pageSizeSetting() Setting {
 	}
 }
 
+func prettyPrintSetting() Setting {
+	return Setting{
+		Name:          PrettyPrintName,
+		defaultValue:  "false",
+		Documentation: "Print valid UTF-8 GET values as literal terminal text instead of quoted strings",
+		Stage:         StageWhileRunning,
+		Get:           getPrettyPrint,
+		set:           setPrettyPrint,
+	}
+}
+
 func getPageSize() (string, error) {
 	return pageSizeSetting().getSettingOrDefault()
+}
+
+func getPrettyPrint() (string, error) {
+	return prettyPrintSetting().getSettingOrDefault()
+}
+
+func setPrettyPrint(value string) error {
+	prettyPrint, err := strconv.ParseBool(value)
+	if err != nil {
+		return fmt.Errorf("%s must be a boolean: %w", PrettyPrintName, err)
+	}
+	return setSetting(PrettyPrintName, strconv.FormatBool(prettyPrint))
 }
 
 func PageSize() (uint32, error) {
@@ -95,6 +122,18 @@ func setPageSize(value string) error {
 		return err
 	}
 	return setSetting(PageSizeName, value)
+}
+
+func PrettyPrint() (bool, error) {
+	value, err := getPrettyPrint()
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", PrettyPrintName, err)
+	}
+	prettyPrint, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean: %w", PrettyPrintName, err)
+	}
+	return prettyPrint, nil
 }
 
 func ParsePageSize(value string) (uint32, error) {

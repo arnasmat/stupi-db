@@ -163,14 +163,23 @@ func TestEmptyTraverseCommand(t *testing.T) {
 
 func TestConfigCommandsOnlyExposeSettingsForCurrentStage(t *testing.T) {
 	engine, _ := newCommandTestEngine(t)
-	if got := executeCommand(t, engine, "CONFLIST"); got != "NO SETTINGS FOR THIS STAGE" {
+	if got := executeCommand(t, engine, "CONFLIST"); got != "PRETTYPRINT=false\tPrint valid UTF-8 GET values as literal terminal text instead of quoted strings" {
 		t.Fatalf("runtime config list = %q", got)
 	}
 	if got := executeCommand(t, engine, "CONFGET pagesize"); got != "8192" {
 		t.Fatalf("persisted page size = %q, want 8192", got)
 	}
+	if got := executeCommand(t, engine, "CONFGET prettyprint"); got != "false" {
+		t.Fatalf("default pretty-print setting = %q, want false", got)
+	}
 	if got := executeCommand(t, engine, "CONFSET pagesize 16384"); got != "NOT FOUND" {
 		t.Fatalf("runtime CONFSET for create-only setting = %q", got)
+	}
+	if got := executeCommand(t, engine, "CONFSET prettyprint true"); got != "" {
+		t.Fatalf("runtime CONFSET prettyprint = %q, want empty response", got)
+	}
+	if got := executeCommand(t, engine, "CONFGET prettyprint"); got != "true" {
+		t.Fatalf("configured pretty-print setting = %q, want true", got)
 	}
 }
 
@@ -222,5 +231,38 @@ func TestExistingCommandsAndQuotes(t *testing.T) {
 	}
 	if got := executeCommand(t, engine, `GET "single key"`); got != "NOT FOUND" {
 		t.Fatal(got)
+	}
+}
+
+func TestGetPrettyPrintUsesTerminalText(t *testing.T) {
+	engine, _ := newCommandTestEngine(t)
+	executeCommand(t, engine, "CONFSET prettyprint true")
+	executeCommand(t, engine, `PUT slide "first\nsecond\tthird"`)
+	if got := executeCommand(t, engine, "GET slide"); got != "first\nsecond\tthird" {
+		t.Fatalf("pretty GET output = %q, want literal newline and tab", got)
+	}
+
+	executeCommand(t, engine, "CONFSET prettyprint false")
+	if got := executeCommand(t, engine, "GET slide"); got != `"first\nsecond\tthird"` {
+		t.Fatalf("quoted GET output = %q, want escaped newline and tab", got)
+	}
+}
+
+func TestFormatGetValue(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		value       []byte
+		prettyPrint bool
+		want        string
+	}{
+		{name: "quoted default", value: []byte("line one\nline two"), want: `"line one\nline two"`},
+		{name: "pretty terminal text", value: []byte("line one\nline two\tend"), prettyPrint: true, want: "line one\nline two\tend"},
+		{name: "invalid UTF-8 remains quoted", value: []byte{0xff}, prettyPrint: true, want: `"\xff"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := formatGetValue(test.value, test.prettyPrint); got != test.want {
+				t.Fatalf("formatGetValue() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
