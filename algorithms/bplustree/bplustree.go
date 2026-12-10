@@ -126,23 +126,29 @@ func (tree *BpTree) Abort() error {
 	return tree.file.Close()
 }
 
+// Sync persists cached pages and tree metadata without closing the tree.
+func (tree *BpTree) Sync() error {
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+
+	return tree.sync()
+}
+
+func (tree *BpTree) sync() error {
+	if err := tree.pager.writeModifiedBlocks(); err != nil {
+		return err
+	}
+	return tree.writeBoot()
+}
+
 func (tree *BpTree) Close() error {
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
 
-	if err := tree.pager.writeModifiedBlocks(); err != nil {
+	if err := tree.sync(); err != nil {
 		return err
 	}
-
-	if err := tree.writeBoot(); err != nil {
-		return err
-	}
-
-	if err := tree.file.Close(); err != nil {
-		return err
-	}
-
-	return nil
+	return tree.file.Close()
 }
 
 func (t *BpTree) Get(key []byte) ([]byte, bool, error) {
