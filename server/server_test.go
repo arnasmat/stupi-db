@@ -123,10 +123,30 @@ func addNode(t *testing.T, leader *Server, via string, node *Server) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, isMember := leader.Node().Members()[id]; isMember {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("node %d was never promoted from learner to member", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitForCommit(t, leader)
+}
+
+// Members shows a membership change before it is committed, and the leader refuses
+// further changes until then. A later entry can only commit after everything before
+// it, so a successful write proves the change is committed. Deleting a missing key
+// leaves the data untouched.
+func waitForCommit(t *testing.T, leader *Server) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp := execute(t, leader.Address(), "DEL commit-barrier")
+		if resp.GetError() == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("membership change was never committed: %s", resp.GetError())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

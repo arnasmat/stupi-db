@@ -18,19 +18,19 @@ func TestParse(t *testing.T) {
 		{name: "no tokens", tokens: nil, wantName: "", wantArgs: nil},
 		{
 			name:     "command without arguments",
-			tokens:   []token{{"GET", false}},
+			tokens:   []token{{value: "GET"}},
 			wantName: "GET",
 			wantArgs: []string{},
 		},
 		{
 			name:     "command name is uppercased, arguments are not",
-			tokens:   []token{{"get", false}, {"MyKey", false}},
+			tokens:   []token{{value: "get"}, {value: "MyKey"}},
 			wantName: "GET",
 			wantArgs: []string{"MyKey"},
 		},
 		{
 			name:     "quoted arguments are kept as they are",
-			tokens:   []token{{"PUT", false}, {"k", false}, {"hello world", true}},
+			tokens:   []token{{value: "PUT"}, {value: "k"}, {value: "hello world", hasQuotes: true}},
 			wantName: "PUT",
 			wantArgs: []string{"k", "hello world"},
 		},
@@ -53,7 +53,14 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseRejectsQuotedCommandName(t *testing.T) {
-	_, err := parse([]token{{"GET", true}, {"k", false}})
+	_, err := parse([]token{{value: "GET", hasQuotes: true}, {value: "k"}})
+	if !errors.Is(err, ErrSyntax) {
+		t.Fatalf("err = %v, want ErrSyntax", err)
+	}
+}
+
+func TestParseRejectsAliasAsCommandName(t *testing.T) {
+	_, err := parse([]token{{value: "get", isAlias: true}, {value: "k"}})
 	if !errors.Is(err, ErrSyntax) {
 		t.Fatalf("err = %v, want ErrSyntax", err)
 	}

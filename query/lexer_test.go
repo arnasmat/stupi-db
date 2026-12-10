@@ -21,57 +21,87 @@ func TestLex(t *testing.T) {
 		{
 			name: "plain words",
 			line: "PUT key value",
-			want: []token{{"PUT", false}, {"key", false}, {"value", false}},
+			want: []token{{value: "PUT"}, {value: "key"}, {value: "value"}},
 		},
 		{
 			name: "extra spaces and tabs between words",
 			line: "  GET \t  key  ",
-			want: []token{{"GET", false}, {"key", false}},
+			want: []token{{value: "GET"}, {value: "key"}},
 		},
 		{
 			name: "double quotes keep spaces",
 			line: `PUT k "hello world"`,
-			want: []token{{"PUT", false}, {"k", false}, {"hello world", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "hello world", hasQuotes: true}},
 		},
 		{
 			name: "single quotes keep spaces",
 			line: `PUT k 'hello world'`,
-			want: []token{{"PUT", false}, {"k", false}, {"hello world", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "hello world", hasQuotes: true}},
 		},
 		{
 			name: "empty quoted value",
 			line: `PUT k ""`,
-			want: []token{{"PUT", false}, {"k", false}, {"", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "", hasQuotes: true}},
 		},
 		{
 			name: "escaped double quote",
 			line: `PUT k "say \"hi\""`,
-			want: []token{{"PUT", false}, {"k", false}, {`say "hi"`, true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: `say "hi"`, hasQuotes: true}},
 		},
 		{
 			name: "escaped backslash",
 			line: `PUT k "a\\b"`,
-			want: []token{{"PUT", false}, {"k", false}, {`a\b`, true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: `a\b`, hasQuotes: true}},
 		},
 		{
 			name: "single quote inside double quotes needs no escape",
 			line: `PUT k "it's"`,
-			want: []token{{"PUT", false}, {"k", false}, {"it's", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "it's", hasQuotes: true}},
 		},
 		{
 			name: "escaped single quote inside single quotes",
 			line: `PUT k 'it\'s'`,
-			want: []token{{"PUT", false}, {"k", false}, {"it's", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "it's", hasQuotes: true}},
 		},
 		{
 			name: "reserved characters are allowed inside quotes",
 			line: `PUT k "a;(b)"`,
-			want: []token{{"PUT", false}, {"k", false}, {"a;(b)", true}},
+			want: []token{{value: "PUT"}, {value: "k"}, {value: "a;(b)", hasQuotes: true}},
 		},
 		{
 			name: "non-ASCII characters",
 			line: "PUT raktas ąčę",
-			want: []token{{"PUT", false}, {"raktas", false}, {"ąčę", false}},
+			want: []token{{value: "PUT"}, {value: "raktas"}, {value: "ąčę"}},
+		},
+		{
+			name: "alias, and the word after it is not an alias",
+			line: "PUT $me value",
+			want: []token{{value: "PUT"}, {value: "me", isAlias: true}, {value: "value"}},
+		},
+		{
+			name: "alias at the end of the line",
+			line: "GET $me",
+			want: []token{{value: "GET"}, {value: "me", isAlias: true}},
+		},
+		{
+			name: "double quoted alias name, and the word after it is not an alias",
+			line: `PUT $"x y z" value`,
+			want: []token{{value: "PUT"}, {value: "x y z", hasQuotes: true, isAlias: true}, {value: "value"}},
+		},
+		{
+			name: "single quoted alias name",
+			line: `GET $'x y z'`,
+			want: []token{{value: "GET"}, {value: "x y z", hasQuotes: true, isAlias: true}},
+		},
+		{
+			name: "dollar inside quotes is plain text",
+			line: `PUT "$me" '$5'`,
+			want: []token{{value: "PUT"}, {value: "$me", hasQuotes: true}, {value: "$5", hasQuotes: true}},
+		},
+		{
+			name: "dollar alone or inside a word is plain text",
+			line: "PUT $ a$b",
+			want: []token{{value: "PUT"}, {value: "$"}, {value: "a$b"}},
 		},
 	}
 
@@ -100,6 +130,8 @@ func TestLexErrors(t *testing.T) {
 		{name: "unknown escape in double quotes", line: `PUT k "a\qb"`, wantColumn: 7},
 		{name: "unknown escape in single quotes", line: `PUT k 'a\nb'`, wantColumn: 9},
 		{name: "quote inside a word", line: `PUT ab"c`, wantColumn: 7},
+		{name: "quote inside an alias name", line: `GET $a"b"`, wantColumn: 7},
+		{name: "unterminated quoted alias name", line: `GET $"abc`, wantColumn: 6},
 		{name: "no space after closing quote", line: `PUT "a"b`, wantColumn: 8},
 		{name: "reserved semicolon", line: "GET a;", wantColumn: 6},
 		{name: "reserved parenthesis", line: "(GET a", wantColumn: 1},

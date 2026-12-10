@@ -17,6 +17,9 @@ func parse(tokens []token) (parsedLine, error) {
 	if tokens[0].hasQuotes {
 		return parsedLine{}, fmt.Errorf("%w: command name must not be quoted", ErrSyntax)
 	}
+	if tokens[0].isAlias {
+		return parsedLine{}, fmt.Errorf("%w: command name must not be aliased", ErrSyntax)
+	}
 
 	args := []string{}
 	for _, t := range tokens[1:] {

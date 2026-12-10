@@ -13,6 +13,7 @@ var ErrSyntax = errors.New("syntax error")
 type token struct {
 	value     string
 	hasQuotes bool
+	isAlias   bool
 }
 
 func lex(line string) ([]token, error) {
@@ -20,13 +21,20 @@ func lex(line string) ([]token, error) {
 	var current strings.Builder
 	inWord := false
 	inQuotes := false
+	isAlias := false
 	quoteChar := byte('"') // which quote opened the current word: " or '
 	quoteStart := 0
 
 	finishWord := func(quoted bool) {
-		tokens = append(tokens, token{value: current.String(), hasQuotes: quoted})
+		value := current.String()
+		if !quoted && len(value) > 1 && value[0] == '$' {
+			value = value[1:]
+			isAlias = true
+		}
+		tokens = append(tokens, token{value: value, hasQuotes: quoted, isAlias: isAlias})
 		current.Reset()
 		inWord = false
+		isAlias = false
 	}
 
 	for i := 0; i < len(line); i++ {
@@ -76,7 +84,12 @@ func lex(line string) ([]token, error) {
 			}
 		case isQuote(c):
 			if inWord {
-				return nil, syntaxErrorMessage(line, i, "unexpected quote")
+				if current.String() != "$" {
+					return nil, syntaxErrorMessage(line, i, "unexpected quote")
+				}
+				current.Reset()
+				inWord = false
+				isAlias = true
 			}
 			inQuotes = true
 			quoteChar = c

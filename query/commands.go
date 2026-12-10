@@ -34,6 +34,9 @@ func commands(configuration config.Manager) map[string]command {
 		addNodeCommand(),
 		removeNodeCommand(),
 		nodesCommand(),
+		aliasCommand(),
+		unaliasCommand(),
+		aliasesCommand(),
 	}
 
 	registry := configurationCommands(configuration)
